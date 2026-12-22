@@ -1,0 +1,312 @@
+package com.leve.launchertv;
+
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.os.Build;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.SystemClock;
+import android.util.DisplayMetrics;
+import android.view.KeyEvent;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeInfo;
+
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * Ajudante do modo VG. Mora no serviço de acessibilidade (Leve Mouse): a cada 1,5 s olha a tela,
+ * pergunta ao VgBrain o que fazer (abrir o YouCine, fechar propaganda, clicar em Canais…) e faz.
+ * Com o modo VG desligado não faz nada (só confere a cada 10 s se foi ligado).
+ */
+final class VgBot {
+
+    private static final long TICK_ON = 1500, TICK_OFF = 10000;
+    private static final int MAX_NODES = 400;
+
+    private static final Handler h = new Handler(Looper.getMainLooper());
+    private static AccessibilityService svc;
+    private static VgBrain brain;
+    private static boolean running;
+
+    // ensinar o caminho: grava os cliques da pessoa no YouCine
+    private static boolean teaching;
+    private static long teachUntil;
+    private static final List<VgBrain.Step> taught = new ArrayList<>();
+
+    private VgBot() {
+    }
+
+    static String status() {
+        VgBrain b = brain;
+        return b == null ? "" : b.status;
+    }
+
+    static boolean teaching() {
+        return teaching;
+    }
+
+    static void start(AccessibilityService s) {
+        svc = s;
+        if (running) return;
+        running = true;
+        h.postDelayed(tick, 3000);
+    }
+
+    static void stop(AccessibilityService s) {
+        if (svc != s) return;
+        svc = null;
+        running = false;
+        h.removeCallbacks(tick);
+    }
+
+    /** Recomeça do zero (ligou/desligou o VG, ensinou um caminho novo). */
+    static void reset() {
+        h.post(() -> {
+            brain = null;
+            if (running) {
+                h.removeCallbacks(tick);
+                h.postDelayed(tick, 500);
+            }
+        });
+    }
+
+    static boolean serviceOn() {
+        return svc != null;
+    }
+
+    /** Liga a gravação: a pessoa abre o YouCine e clica no caminho até os canais. */
+    static void startTeaching() {
+        taught.clear();
+        teaching = true;
+        teachUntil = SystemClock.uptimeMillis() + 120000;
+    }
+
+    /** Termina a gravação e devolve o que foi gravado (no máximo 3 cliques). */
+    static List<VgBrain.Step> stopTeaching() {
+        teaching = false;
+        return new ArrayList<>(taught);
+    }
+
+    private static final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            h.removeCallbacks(this);
+            if (!running || svc == null) return;
+            long next = TICK_OFF;
+            try {
+                if (VgMode.isOn(svc) && !teaching) {
+                    next = TICK_ON;
+                    step();
+                } else {
+                    brain = null;
+                }
+            } catch (Throwable t) {
+                LeveApp.log("VgBot.tick", t);
+            }
+            h.postDelayed(this, next);
+        }
+    };
+
+    private static void step() {
+        AccessibilityService s = svc;
+        if (brain == null) {
+            brain = new VgBrain(VgMode.youCinePkg(s));
+            brain.setTaught(VgMode.steps(s));
+        }
+        List<AccessibilityNodeInfo> refs = new ArrayList<>();
+        VgBrain.Screen screen = snapshot(s, refs);
+        try {
+            long now = SystemClock.uptimeMillis();
+            VgBrain.Action a = brain.decide(screen, now);
+            switch (a.type) {
+                case VgBrain.LAUNCH:
+                    VgMode.launchYouCine(s);
+                    break;
+                case VgBrain.BACK:
+                    s.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK);
+                    break;
+                case VgBrain.CLICK:
+                    if (a.node >= 0 && a.node < refs.size()) {
+                        click(s, refs.get(a.node), screen.nodes.get(a.node), brain.sameClickRepeats > 0);
+                    }
+                    break;
+                default:
+            }
+        } finally {
+            for (AccessibilityNodeInfo n : refs) {
+                try {
+                    n.recycle();
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+    }
+
+    /** Foto da tela ativa (no máximo 400 itens, em largura). */
+    private static VgBrain.Screen snapshot(AccessibilityService s, List<AccessibilityNodeInfo> refs) {
+        VgBrain.Screen sc = new VgBrain.Screen();
+        DisplayMetrics dm = s.getResources().getDisplayMetrics();
+        sc.width = Math.max(dm.widthPixels, dm.heightPixels);
+        sc.height = Math.min(dm.widthPixels, dm.heightPixels);
+        AccessibilityNodeInfo root;
+        try {
+            root = s.getRootInActiveWindow();
+        } catch (Throwable t) {
+            root = null;
+        }
+        if (root == null) return sc;
+        sc.pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
+        sc.cls = root.getClassName() == null ? "" : root.getClassName().toString();
+        sc.isHome = VgMode.isOtherHome(s, sc.pkg);
+        List<Integer> parents = new ArrayList<>();
+        refs.add(root);
+        parents.add(-1);
+        Rect r = new Rect();
+        for (int i = 0; i < refs.size(); i++) {
+            AccessibilityNodeInfo n = refs.get(i);
+            VgBrain.Node v = new VgBrain.Node();
+            CharSequence tx = n.getText(), d = n.getContentDescription(), c = n.getClassName();
+            v.text = tx == null ? "" : tx.toString();
+            v.desc = d == null ? "" : d.toString();
+            String id = null;
+            try {
+                id = n.getViewIdResourceName();
+            } catch (Throwable ignored) {
+            }
+            v.id = id == null ? "" : id;
+            v.cls = c == null ? "" : c.toString();
+            v.clickable = n.isClickable();
+            v.focusable = n.isFocusable();
+            v.selected = n.isSelected();
+            v.focused = n.isFocused() || n.isAccessibilityFocused();
+            v.checked = n.isChecked();
+            v.visible = n.isVisibleToUser();
+            n.getBoundsInScreen(r);
+            v.l = r.left;
+            v.t = r.top;
+            v.r = r.right;
+            v.b = r.bottom;
+            v.parent = parents.get(i);
+            sc.add(v);
+            int cc = n.getChildCount();
+            for (int k = 0; k < cc && refs.size() < MAX_NODES; k++) {
+                AccessibilityNodeInfo ch = n.getChild(k);
+                if (ch == null) continue;
+                refs.add(ch);
+                parents.add(i);
+            }
+        }
+        // texto que está dentro de um pai clicável: o clique vale pelo pai
+        for (int i = 0; i < sc.nodes.size(); i++) {
+            VgBrain.Node v = sc.nodes.get(i);
+            if (v.clickable || v.label().isEmpty()) continue;
+            for (int p = v.parent, hops = 0; p >= 0 && hops < 3; p = sc.nodes.get(p).parent, hops++) {
+                VgBrain.Node pn = sc.nodes.get(p);
+                if (pn.clickable && pn.label().isEmpty()) {
+                    v.clickable = true;
+                    v.selected |= pn.selected;
+                    v.checked |= pn.checked;
+                    v.focused |= pn.focused;
+                    break;
+                }
+            }
+        }
+        return sc;
+    }
+
+    private static void click(AccessibilityService s, AccessibilityNodeInfo n, VgBrain.Node v, boolean tap) {
+        boolean done = false;
+        if (!tap) {
+            AccessibilityNodeInfo target = n;
+            for (int hops = 0; target != null && !target.isClickable() && hops < 4; hops++) {
+                target = target.getParent();
+            }
+            if (target != null) {
+                try {
+                    target.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                    done = target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                } catch (Throwable ignored) {
+                }
+            }
+        }
+        if (!done && Build.VERSION.SDK_INT >= 24) {
+            // o clique de acessibilidade não pegou: toca na tela, no meio do botão
+            Path p = new Path();
+            p.moveTo(v.cx(), v.cy());
+            GestureDescription g = new GestureDescription.Builder()
+                    .addStroke(new GestureDescription.StrokeDescription(p, 0, 60)).build();
+            try {
+                s.dispatchGesture(g, null, null);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    // ---------------- o que a pessoa faz
+
+    static void onEvent(AccessibilityService s, AccessibilityEvent e) {
+        if (svc == null) svc = s;
+        int t = e.getEventType();
+        if (t != AccessibilityEvent.TYPE_VIEW_CLICKED && t != AccessibilityEvent.TYPE_VIEW_SELECTED) return;
+        if (!VgMode.isOn(s) && !teaching) return;
+        CharSequence pkg = e.getPackageName();
+        String yc = VgMode.youCinePkg(s);
+        if (pkg == null || yc.isEmpty() || !pkg.toString().equals(yc)) return;
+        String label = labelOf(e);
+        if (teaching) {
+            if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) record(s, e, label);
+            return;
+        }
+        VgBrain b = brain;
+        if (b != null && t == AccessibilityEvent.TYPE_VIEW_CLICKED) b.onUserClick(label, SystemClock.uptimeMillis());
+    }
+
+    static void onKey(KeyEvent e) {
+        VgBrain b = brain;
+        if (b != null && e.getAction() == KeyEvent.ACTION_DOWN) b.onUserKey(SystemClock.uptimeMillis());
+    }
+
+    private static String labelOf(AccessibilityEvent e) {
+        if (e.getText() != null && !e.getText().isEmpty() && e.getText().get(0) != null) {
+            return e.getText().get(0).toString();
+        }
+        if (e.getContentDescription() != null) return e.getContentDescription().toString();
+        AccessibilityNodeInfo src = e.getSource();
+        if (src == null) return "";
+        try {
+            CharSequence d = src.getContentDescription();
+            return d == null ? "" : d.toString();
+        } finally {
+            src.recycle();
+        }
+    }
+
+    private static void record(AccessibilityService s, AccessibilityEvent e, String label) {
+        if (SystemClock.uptimeMillis() > teachUntil) { teaching = false; return; }
+        if (taught.size() >= 3) return;
+        AccessibilityNodeInfo src = e.getSource();
+        String id = "", desc = "";
+        float rx = 0, ry = 0;
+        if (src != null) {
+            try {
+                String vid = src.getViewIdResourceName();
+                id = vid == null ? "" : vid;
+                CharSequence d = src.getContentDescription();
+                desc = d == null ? "" : d.toString();
+                Rect r = new Rect();
+                src.getBoundsInScreen(r);
+                DisplayMetrics dm = s.getResources().getDisplayMetrics();
+                rx = r.centerX() / (float) Math.max(1, dm.widthPixels);
+                ry = r.centerY() / (float) Math.max(1, dm.heightPixels);
+            } catch (Throwable ignored) {
+            } finally {
+                src.recycle();
+            }
+        }
+        if (label.isEmpty() && desc.isEmpty() && id.isEmpty()) return;
+        taught.add(new VgBrain.Step(label, id, desc, rx, ry));
+    }
+}

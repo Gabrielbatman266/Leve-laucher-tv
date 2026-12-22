@@ -66,7 +66,7 @@ public class MainActivity extends Activity {
             A_GUARD = "guard", A_NET = "net", A_NEW = "new_version", A_SC = "sc:",
             A_LT = "levetube",
             A_TEXT = "text", A_HL = "highlight", A_TTS = "tts", A_ICONS = "icons", A_THEME = "theme",
-            A_TV_ACCESS = "tv_access", A_RMOUSE = "remote_mouse", A_SOUND = "sound";
+            A_TV_ACCESS = "tv_access", A_RMOUSE = "remote_mouse", A_SOUND = "sound", A_VG = "vg";
 
     private static final int REQ_HOME = 7;
 
@@ -312,6 +312,11 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (VgMode.isOn(this)) {
+            // Modo VG: a tela inicial é só o YouCine
+            startVg();
+            return;
+        }
         disableFakeHomeIfUnused();
         if (prefs.getBoolean(KEY_MUSIC, true)) LeveMusicService.start(this);
         textScale = TEXT_SCALES[Math.max(0, Math.min(2, prefs.getInt(KEY_TEXT, 0)))];
@@ -567,6 +572,9 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Modo VG (só YouCine): sempre à mão, logo nos principais
+        main.add(new Row(T_BIG_ACTION, A_VG, getString(R.string.vg_row), false));
+
         if (!main.isEmpty() || offerSmartTube || ltRow != null) {
             rows.add(new Row(T_SECTION, "", getString(R.string.sec_main), false));
             rows.addAll(main);
@@ -766,6 +774,9 @@ public class MainActivity extends Activity {
             return;
         }
         switch (row.id) {
+            case A_VG:
+                askVg();
+                break;
             case A_SETTINGS:
                 HomeGuard.pause();
                 tryStart(new Intent(Settings.ACTION_SETTINGS));
@@ -979,6 +990,7 @@ public class MainActivity extends Activity {
     }
 
     private void showOptions(final int pos) {
+        if (VgMode.isOn(this)) return;   // modo VG: nada de mover/ocultar
         if (pos < 0 || pos >= rows.size()) return;
         final Row row = rows.get(pos);
         if (!row.isApp()) return;
@@ -1047,9 +1059,43 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    // ================= Modo VG =================
+
+    private void startVg() {
+        try {
+            startActivity(new Intent(this, VgActivity.class).addFlags(Intent.FLAG_ACTIVITY_NO_ANIMATION));
+            overridePendingTransition(0, 0);
+        } catch (Exception e) {
+            LeveApp.log("Main.vg", e);
+        }
+    }
+
+    private void askVg() {
+        if (VgMode.youCinePkg(this).isEmpty()) {
+            Toast.makeText(this, R.string.vg_no_youcine, Toast.LENGTH_LONG).show();
+            return;
+        }
+        AlertDialog d = new AlertDialog.Builder(this, R.style.LeveDialog)
+                .setTitle(R.string.vg_title)
+                .setMessage(R.string.vg_msg)
+                .setNegativeButton(R.string.vg_cancel, null)
+                .setPositiveButton(R.string.vg_turn_on, (x, w) -> {
+                    VgMode.setOn(this, true);
+                    if (!VgBot.serviceOn()) {
+                        Toast.makeText(this, R.string.vg_need_access, Toast.LENGTH_LONG).show();
+                        Shortcuts.open(this, Shortcuts.ACCESSIBILITY);
+                        return;
+                    }
+                    startVg();
+                })
+                .create();
+        d.show();
+    }
+
     // ================= Modo Mover =================
 
     private void startMove(String id) {
+        if (VgMode.isOn(this)) return;
         for (int i = 0; i < rows.size(); i++) if (rows.get(i).id.equals(id)) moveIndex = i;
         if (moveIndex < 0) return;
         list.setSelector(R.drawable.sel_move);

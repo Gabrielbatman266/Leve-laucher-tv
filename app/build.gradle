@@ -51,4 +51,16 @@ android {
         abortOnError false
         checkReleaseBuilds false
     }
+
+    // Testes do Bot VG (rodam no PC, não entram no APK): gradle :app:testDebugUnitTest
+    testOptions {
+        unitTests.all {
+            maxHeapSize = '2g'
+            testLogging { events 'failed'; showStandardStreams = true }
+        }
+    }
+}
+
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
 }

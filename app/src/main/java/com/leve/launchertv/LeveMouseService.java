@@ -96,6 +96,7 @@ public class LeveMouseService extends AccessibilityService {
         refreshRemoteMouse();
         RemoteHub.broadcastStatus();
         LeveMusicService.start(this); // o servidor do controle mora junto do Leve Music TV
+        VgBot.start(this);            // ajudante do modo VG (parado quando o VG está desligado)
         // Acabou de ligar a TV: já abre o Leve no lugar do launcher de fábrica
         if (HomeGuard.enabled(this) && SystemClock.elapsedRealtime() < 3 * 60 * 1000) {
             h.postDelayed(() -> HomeGuard.bringLeve(this, "boot"), 1500);
@@ -119,6 +120,7 @@ public class LeveMouseService extends AccessibilityService {
     }
 
     private void disconnect() {
+        VgBot.stop(this);
         if (RemoteHub.mouse == this) RemoteHub.mouse = null;
         setLandscapeLock(false);
         dragging = false;
@@ -198,7 +200,7 @@ public class LeveMouseService extends AccessibilityService {
         android.accessibilityservice.AccessibilityServiceInfo info = getServiceInfo();
         if (info == null) return;
         int flag = android.accessibilityservice.AccessibilityServiceInfo.FLAG_REQUEST_FILTER_KEY_EVENTS;
-        if (rmKey != 0 || !adapted.isEmpty()) info.flags |= flag;
+        if (rmKey != 0 || !adapted.isEmpty() || VgMode.isOn(this)) info.flags |= flag;
         else info.flags &= ~flag;
         try {
             setServiceInfo(info);
@@ -262,6 +264,10 @@ public class LeveMouseService extends AccessibilityService {
     @Override
     protected boolean onKeyEvent(KeyEvent e) {
         try {
+            VgBot.onKey(e);
+        } catch (Throwable ignored) {
+        }
+        try {
             return handleRemoteKey(e);
         } catch (Throwable t) {
             return false;
@@ -271,6 +277,8 @@ public class LeveMouseService extends AccessibilityService {
     private boolean handleRemoteKey(KeyEvent e) {
         int k = e.getKeyCode();
         boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        // Modo VG: controle com defeito não pode ligar o mouse sem querer
+        if (!remoteMode && VgMode.isOn(this)) return false;
         if (rmKey == HOLD_BACK && k == KeyEvent.KEYCODE_BACK) {
             // segurar Voltar = liga/desliga o mouse; toque rápido = Voltar normal
             if (down) {
@@ -804,6 +812,12 @@ public class LeveMouseService extends AccessibilityService {
             } catch (Throwable t) {
                 LeveApp.log("LeveMouse.homeGuard", t);
             }
+        }
+        // Modo VG: o ajudante anota o que a pessoa clica no YouCine
+        try {
+            VgBot.onEvent(this, e);
+        } catch (Throwable t) {
+            LeveApp.log("LeveMouse.vg", t);
         }
         // Sem celular conectado não há por que gastar nada (ex.: vendo filme no YouCine)
         if (!RemoteHub.hasClients()) {

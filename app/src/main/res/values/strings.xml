@@ -210,4 +210,11 @@
     <string name="theme_row">Tema: %1$s  ·  trocar</string>
     <string name="theme_title">Escolha o tema (já aparece no fundo)</string>
     <string name="theme_done">Pronto</string>
+    <string name="vg_row">★  Modo VG (só YouCine)</string>
+    <string name="vg_title">Ligar o modo VG?</string>
+    <string name="vg_msg">A TV Box vai mostrar só o YouCine, que abre sozinho. O ajudante leva sempre para a aba de canais e não dá para mover nem esconder o app sem querer.\n\nPara sair: Opções (canto da tela) → Sair do modo VG.</string>
+    <string name="vg_turn_on">Ligar VG</string>
+    <string name="vg_cancel">Cancelar</string>
+    <string name="vg_no_youcine">O YouCine não está instalado nesta TV Box.</string>
+    <string name="vg_need_access">Ligue o "Leve Mouse" na acessibilidade: é ele que ajuda a entrar nos canais.</string>
 </resources>
