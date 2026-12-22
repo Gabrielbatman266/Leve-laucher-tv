@@ -407,6 +407,48 @@ public class VgBotStressTest {
     }
 
     // ================================================================== N10 impossível
+    // ================================================================== N11 YouCine Melhores Momentos
+    /** Como a família usa: clica em "YouCine Melhores Momentos", onde estão todos os canais. */
+    @Test public void n11_melhores_momentos() {
+        for (int mode = 0; mode < 2; mode++) {
+            Stats st = new Stats();
+            int wrong = 0;
+            for (int i = 0; i < 400; i++) {
+                Random r = new Random(30_000 + mode * 1000 + i);
+                FakeYouCine y = variant(r, 6 + r.nextInt(4));
+                if (mode == 0) {
+                    y.channelLabel = r.nextBoolean() ? "YouCine Melhores Momentos" : "📺 YouCine Melhores Momentos";
+                } else {
+                    y.ymmCard = true;
+                    y.channelHiddenInMenu = true;   // só pelo cartão
+                }
+                VgBrain b = new VgBrain(FakeYouCine.PKG);
+                Result res = run(y, b, 90000, 120000, chaos(r, 2000, 10000));
+                st.add(res, y);
+                if (y.state == FakeYouCine.S.DETAIL) wrong++;
+            }
+            gate(11, mode == 0 ? "aba 'YouCine Melhores Momentos' no menu (com bagunça, erro, propaganda)"
+                    : "cartão 'YouCine Melhores Momentos' na tela inicial (com bagunça, erro, propaganda)", st, 0.85);
+            check(11, (mode == 0 ? "aba" : "cartão") + ": depois que a pessoa para, chega nos canais",
+                    st.recovered >= st.runs * 0.90, st.recovered + "/" + st.runs);
+        }
+        // fica quieto lá dentro: 10 min na lista de canais sem voltar
+        int stayed = 0;
+        for (int i = 0; i < 200; i++) {
+            Random r = new Random(40_000 + i);
+            FakeYouCine y = variant(r, 3);
+            y.ymmCard = true;
+            y.channelHiddenInMenu = true;
+            VgBrain b = new VgBrain(FakeYouCine.PKG);
+            run(y, b, 0, 600000, null);
+            if (y.state == FakeYouCine.S.CHANNEL_LIST) stayed++;
+        }
+        check(11, "dentro do Melhores Momentos: fica lá (não volta sozinho)", stayed >= 196, stayed + "/200");
+        // nomes parecidos que NÃO são a entrada
+        check(11, "'Melhores Momentos da Copa' não é a entrada", !VgBrain.isYmmN(VgBrain.norm("Melhores Momentos da Copa")), "ok");
+        check(11, "'YOUCINE - Melhores Momentos' é a entrada", VgBrain.isYmmN(VgBrain.norm("YOUCINE - Melhores Momentos")), "ok");
+    }
+
     @Test public void n10_impossivel() {
         Stats st = new Stats();
         for (int i = 0; i < 1500; i++) {

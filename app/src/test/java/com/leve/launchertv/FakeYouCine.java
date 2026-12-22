@@ -22,6 +22,7 @@ final class FakeYouCine {
     boolean leftMenu;            // menu na lateral em vez de em cima
     boolean selectedFlags = true; // o app marca a aba selecionada
     boolean descOnly;            // textos só na descrição (sem text)
+    boolean ymmCard;             // "YouCine Melhores Momentos" é um cartão na tela inicial (não aba)
     boolean flakyClick;          // clique de acessibilidade às vezes não pega (precisa tocar)
     boolean channelHiddenInMenu; // aba de canais escondida no fim do menu (rolagem)
     boolean adversarialTitles;   // filmes chamados "Canais da Vida", "Depois", "Fechar Contas"
@@ -200,6 +201,7 @@ final class FakeYouCine {
             for (int i = 0; i < cats.length; i++) add(s, cats[i], 400 + (i % 3) * 450, 300 + (i / 3) * 300);
             return;
         }
+        if (ymmCard && tab.equals(homeTab())) add(s, "YouCine Melhores Momentos", 400, 200);
         String[] titles = adversarialTitles
                 ? new String[]{"Canais da Vida", "Depois", "Fechar Contas", "Ok Computer", "X-Men", "Tv Ao Vivo Doc", tab + " em alta"}
                 : new String[]{"Vingadores", "Coringa", "Frozen", "Matrix", "Titanic", "Avatar", tab + " em alta"};
@@ -266,6 +268,7 @@ final class FakeYouCine {
         }
         switch (state) {
             case HOME: {
+                if (ymmCard && lab.equals("YouCine Melhores Momentos")) { go(S.CHANNEL_LIST); fromChannels = true; return true; }
                 if (menuLabels().contains(lab)) {
                     tab = lab;
                     return true;
@@ -295,7 +298,7 @@ final class FakeYouCine {
         }
         switch (state) {
             case PLAYER: go(fromChannels ? S.CHANNEL_LIST : S.DETAIL); break;
-            case CHANNEL_LIST: go(S.HOME); tab = channelLabel; break;
+            case CHANNEL_LIST: go(S.HOME); if (!ymmCard) tab = channelLabel; break;
             case DETAIL: case SEARCH: go(S.HOME); break;
             case HOME:
                 if (!tab.equals(homeTab())) tab = homeTab(); // volta pra aba inicial

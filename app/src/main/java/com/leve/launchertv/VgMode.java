@@ -23,6 +23,7 @@ final class VgMode {
 
     private static final String PREFS = "vg";
     private static final String KEY_ON = "on", KEY_PKG = "pkg", KEY_STEPS = "steps";
+    private static long lastScan = -120000;
 
     private VgMode() {
     }
@@ -48,8 +49,10 @@ final class VgMode {
     static String youCinePkg(Context c) {
         PackageManager pm = c.getPackageManager();
         String saved = p(c).getString(KEY_PKG, "");
-        if (!saved.isEmpty() && launchIntent(pm, saved) != null) return saved;
-        String found = "";
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now - lastScan < 60000) return saved;
+        lastScan = now;
+        String found = "", best = "";
         for (String cat : new String[]{Intent.CATEGORY_LEANBACK_LAUNCHER, Intent.CATEGORY_LAUNCHER}) {
             Intent q = new Intent(Intent.ACTION_MAIN).addCategory(cat);
             List<ResolveInfo> l;
@@ -62,10 +65,13 @@ final class VgMode {
                 String pkg = ri.activityInfo.packageName;
                 String label = String.valueOf(ri.loadLabel(pm)).toLowerCase(Locale.ROOT).replace(" ", "");
                 String pl = pkg.toLowerCase(Locale.ROOT);
-                if (label.contains("youcine") || pl.contains("youcine")) { found = pkg; break; }
+                if (!(label.contains("youcine") || pl.contains("youcine") || label.contains("melhoresmomentos"))) continue;
+                // "YouCine Melhores Momentos" (onde ficam os canais) ganha do YouCine comum
+                if (label.contains("melhoresmomentos") || pl.contains("melhores")) best = pkg;
+                else if (found.isEmpty()) found = pkg;
             }
-            if (!found.isEmpty()) break;
         }
+        if (!best.isEmpty()) found = best;
         if (!found.equals(saved)) p(c).edit().putString(KEY_PKG, found).apply();
         return found;
     }

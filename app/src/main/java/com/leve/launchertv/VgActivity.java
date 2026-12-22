@@ -122,7 +122,7 @@ public class VgActivity extends Activity {
         big.requestFocus();
         if (VgBot.teaching() && SystemClock.uptimeMillis() - teachStartedAt > 3000) finishTeaching();
         helper.setText(VgBot.serviceOn()
-                ? "Ajudante ligado: ele leva sempre para a aba de canais."
+                ? "Ajudante ligado: ele entra sempre no YouCine Melhores Momentos (canais)."
                 : "Ajudante desligado — Opções → Ligar o ajudante.");
         if (VgMode.youCinePkg(this).isEmpty()) {
             info.setText("O YouCine não está instalado nesta TV Box.");

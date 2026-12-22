@@ -123,7 +123,7 @@ final class VgBrain {
 
     /** Aba de canais (do mais certo para o menos certo). */
     static final String[] CHANNEL_WORDS = {
-            "canais", "canais ao vivo", "tv ao vivo", "canal", "ao vivo", "melhores momentos", "tv online",
+            "youcine melhores momentos", "melhores momentos youcine", "canais", "canais ao vivo", "tv ao vivo", "canal", "ao vivo", "melhores momentos", "tv online",
             "live tv", "channels", "canales", "tv en vivo", "en vivo", "live", "tv"};
 
     /** Outras abas do menu do YouCine. */
@@ -178,6 +178,25 @@ final class VgBrain {
     private int channelsSig;
     private int sigDrift;
     private long believeSince = -1;
+    private boolean pendingYmm, ymmInside;
+    private java.util.Set<String> ymmLabels = new java.util.HashSet<>();
+
+    private static java.util.Set<String> labels(Screen s) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (Node n : s.nodes) {
+            if (!n.visible || n.nlabel().isEmpty()) continue;
+            out.add(n.nlabel());
+            if (out.size() >= 60) break;
+        }
+        return out;
+    }
+
+    private static double overlap(java.util.Set<String> a, java.util.Set<String> b) {
+        if (a.isEmpty() || b.isEmpty()) return 0;
+        int k = 0;
+        for (String x : a) if (b.contains(x)) k++;
+        return k / (double) Math.min(a.size(), b.size());
+    }
     private int cooldowns;
     private long lastUserActivity = -100000;
     private long lastBotAction = -100000;
@@ -257,6 +276,7 @@ final class VgBrain {
     }
 
     static int channelScoreN(String n) {
+        if (isYmmN(n)) return 101;   // é por aqui que a família entra nos canais
         if (n.isEmpty() || n.length() > 30) return 0;
         String[] w = normed(CHANNEL_WORDS);
         for (int i = 0; i < w.length; i++) {
@@ -265,6 +285,23 @@ final class VgBrain {
         // "Canais (120)", "Canais Abertos", "TV ao Vivo 24h"
         if (n.startsWith("canais") || n.startsWith("tv ao vivo") || n.startsWith("melhores momentos")) return 50;
         return 0;
+    }
+
+    /** "YouCine Melhores Momentos" (onde ficam todos os canais), com ou sem emoji/variações. */
+    static boolean isYmmN(String n) {
+        if (n.isEmpty() || n.length() > 45 || !n.contains("melhores momentos")) return false;
+        String rest = n.replace("melhores momentos", "").replace("youcine", "").replace("you cine", "")
+                .replace("-", "").replace(":", "").replace("|", "").trim();
+        return rest.isEmpty() || rest.equals("tv") || rest.equals("canais") || rest.equals("ao vivo");
+    }
+
+    private int findYmm(Screen s) {
+        for (int i = 0; i < s.nodes.size(); i++) {
+            Node n = s.nodes.get(i);
+            if (!n.visible || !(n.clickable || n.focusable) || banned(n)) continue;
+            if (isYmmN(n.nlabel()) && n.nlabel().contains("youcine")) return i;
+        }
+        return -1;
     }
 
     static boolean isOtherTab(String label) {
@@ -473,6 +510,7 @@ final class VgBrain {
             believeInChannels = true;
             insideChannels = false;
             channelsSig = 0;
+            if (isYmmN(norm(label))) pendingYmm = true;
         } else if (isOtherTab(label)) {
             believeInChannels = false;
             insideChannels = false;
@@ -519,6 +557,8 @@ final class VgBrain {
                 launches.add(now);
                 believeInChannels = false;
                 insideChannels = false;
+                ymmInside = false;
+                pendingYmm = false;
                 stepIndex = 0;
                 backsWithoutMenu = 0;
             }
@@ -663,6 +703,9 @@ final class VgBrain {
             loadingSince = -1;
             backsWithoutMenu = 0;
             insideChannels = false;
+            if (ymmInside) believeInChannels = false;   // saiu do Melhores Momentos: voltou pro menu
+            ymmInside = false;
+            pendingYmm = false;
             String selected = sel(s, bar);
             int taughtSel = taughtSelected(s);
             if (taughtSel >= 0) selected = s.nodes.get(taughtSel).label();
@@ -721,6 +764,15 @@ final class VgBrain {
             if (idle < USER_GRACE) return none("pessoa mexendo: esperando");
             int tab = taughtNode(s);
             if (tab < 0) tab = channelTab(s, bar);
+            // "YouCine Melhores Momentos" fora do menu (cartão na tela): é a entrada dos canais
+            boolean tabIsYmm = tab >= 0 && isYmmN(s.nodes.get(tab).nlabel());
+            if (!tabIsYmm) {
+                int ymm = findYmm(s);
+                if (ymm >= 0 && !bar.contains(ymm)) {
+                    pendingYmm = true;
+                    return act(s, CLICK, ymm, "entrar em YouCine Melhores Momentos", now);
+                }
+            }
             if (tab >= 0) {
                 if (verifyFails >= 6) {
                     verifyFails = 0;
@@ -735,6 +787,23 @@ final class VgBrain {
         }
 
         // 5. sem menu: dentro de Canais (lista/categoria) = deixa
+        if (pendingYmm) {
+            // abriu o Melhores Momentos: é aqui que estão os canais
+            pendingYmm = false;
+            if (textCount(s) > 2) {
+                ymmInside = true;
+                insideChannels = true;
+                believeInChannels = true;
+                ymmLabels = labels(s);
+            }
+        }
+        if (ymmInside) {
+            // continua dentro enquanto a tela parece a do Melhores Momentos (ou a pessoa está mexendo)
+            if (overlap(labels(s), ymmLabels) >= 0.3 || idle < USER_GRACE + 2000) return none("nos canais (YouCine Melhores Momentos)");
+            ymmInside = false;
+            insideChannels = false;
+            believeInChannels = false;
+        }
         if (insideChannels) {
             if (now - lastUserActivity < INSIDE_LIMIT) return none("dentro de canais");
             insideChannels = false;   // ficou parado fora do player: volta pro menu de Canais
@@ -752,8 +821,9 @@ final class VgBrain {
             int sc = channelScore(n.label());
             if (sc > loneScore && sc >= 50) { loneScore = sc; lone = i; }
         }
-        if (lone >= 0 && idle >= USER_GRACE && textCount(s) <= 40) {
+        if (lone >= 0 && idle >= USER_GRACE && (textCount(s) <= 40 || loneScore >= 101)) {
             believeInChannels = true;
+            if (loneScore >= 101) pendingYmm = true;
             return act(s, CLICK, lone, "atalho de canais", now);
         }
 
