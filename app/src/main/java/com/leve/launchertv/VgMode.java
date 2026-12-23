@@ -24,6 +24,13 @@ final class VgMode {
     private static final String PREFS = "vg";
     private static final String KEY_ON = "on", KEY_PKG = "pkg", KEY_STEPS = "steps";
     private static long lastScan = -120000;
+    private static boolean channelsApp;
+
+    /** O app achado é o "YouCine Melhores Momentos" separado (a tela dele já são os canais). */
+    static boolean isChannelsApp(Context c) {
+        youCinePkg(c);
+        return channelsApp;
+    }
 
     private VgMode() {
     }
@@ -45,9 +52,49 @@ final class VgMode {
         }
     }
 
+    private static boolean autoCalm;
+
+    /** Modo calmo: ligado pela pessoa, ou sozinho quando o YouCine fica fechando. */
+    static boolean calm(Context c) {
+        return autoCalm || p(c).getBoolean("calm", false);
+    }
+
+    static void setCalm(Context c, boolean on) {
+        autoCalm = false;
+        p(c).edit().putBoolean("calm", on).apply();
+        VgBot.reset();
+    }
+
+    static void autoCalm() {
+        if (autoCalm) return;
+        autoCalm = true;   // vale até reiniciar a TV Box
+        VgBot.reset();
+    }
+
+    /** App escolhido na mão ("" = achar sozinho). */
+    static String chosen(Context c) {
+        return p(c).getString("chosen", "");
+    }
+
+    static void choose(Context c, String pkg) {
+        p(c).edit().putString("chosen", pkg).apply();
+        lastScan = -120000;
+        VgBot.reset();
+    }
+
     /** Pacote do YouCine instalado (procura pelo nome do app; guarda o que achou). */
     static String youCinePkg(Context c) {
         PackageManager pm = c.getPackageManager();
+        String mine = chosen(c);
+        if (!mine.isEmpty() && launchIntent(pm, mine) != null) {
+            channelsApp = false;
+            try {
+                String l = String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(mine, 0)));
+                channelsApp = l.toLowerCase(Locale.ROOT).replace(" ", "").contains("melhoresmomentos");
+            } catch (Exception ignored) {
+            }
+            return mine;
+        }
         String saved = p(c).getString(KEY_PKG, "");
         long now = android.os.SystemClock.elapsedRealtime();
         if (now - lastScan < 60000) return saved;
@@ -72,6 +119,7 @@ final class VgMode {
             }
         }
         if (!best.isEmpty()) found = best;
+        channelsApp = !best.isEmpty();
         if (!found.equals(saved)) p(c).edit().putString(KEY_PKG, found).apply();
         return found;
     }
@@ -110,7 +158,13 @@ final class VgMode {
             java.util.Set<String> h = new java.util.HashSet<>();
             try {
                 Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME);
-                for (ResolveInfo ri : c.getPackageManager().queryIntentActivities(q, 0)) h.add(ri.activityInfo.packageName);
+                for (ResolveInfo ri : c.getPackageManager().queryIntentActivities(q, 0)) {
+                    String hp = ri.activityInfo.packageName, lp = hp.toLowerCase(Locale.ROOT);
+                    // Configurações também se registra como "tela inicial" reserva: não conta
+                    if (hp.equals("android") || lp.contains("settings") || lp.contains("provision")
+                            || lp.contains("setupwizard")) continue;
+                    h.add(hp);
+                }
             } catch (Exception ignored) {
             }
             h.remove(c.getPackageName());
@@ -154,7 +208,8 @@ final class VgMode {
             }
         } catch (Exception ignored) {
         }
-        p(c).edit().putString(KEY_STEPS, a.toString()).apply();
+        autoCalm = false;   // ensinou o caminho: o ajudante volta a clicar
+        p(c).edit().putString(KEY_STEPS, a.toString()).putBoolean("calm", false).apply();
         VgBot.reset();
     }
 }

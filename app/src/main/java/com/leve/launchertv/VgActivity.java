@@ -32,6 +32,7 @@ public class VgActivity extends Activity {
     private static final int COUNT = 3;
     private static final long NET_WAIT = 45000;
     private static long lastAuto;
+    static final VgAutoGuard GUARD = new VgAutoGuard();
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private Button big;
@@ -58,7 +59,10 @@ public class VgActivity extends Activity {
         big.setTextSize(TypedValue.COMPLEX_UNIT_SP, 44);
         big.setBackground(buttonBg(0xFFE53935, 0xFF8E1B18, 28));
         big.setPadding(dp(60), dp(28), dp(60), dp(28));
-        big.setOnClickListener(v -> open());
+        big.setOnClickListener(v -> {
+            GUARD.manual();
+            open();
+        });
         big.setOnLongClickListener(v -> true);   // segurar OK não faz nada
         col.addView(big, new LinearLayout.LayoutParams(dp(520), LinearLayout.LayoutParams.WRAP_CONTENT));
 
@@ -132,6 +136,16 @@ public class VgActivity extends Activity {
             info.setText("Gravando o caminho…");
             return;
         }
+        long nowT = SystemClock.uptimeMillis();
+        GUARD.returned(nowT);
+        if (!GUARD.autoAllowed(nowT)) {
+            VgMode.autoCalm();   // na dúvida, o ajudante para de clicar
+            info.setText("O YouCine está fechando sozinho. Aperte OK para abrir,\nou espere 2 minutos que ele tenta de novo.");
+            ui.removeCallbacks(countdown);
+            left = COUNT;
+            ui.postDelayed(countdown, VgAutoGuard.PAUSE);
+            return;
+        }
         waitingNetSince = SystemClock.uptimeMillis();
         long since = SystemClock.uptimeMillis() - lastAuto;
         left = since < 8000 ? COUNT + (int) ((8000 - since) / 1000) : COUNT;
@@ -157,6 +171,7 @@ public class VgActivity extends Activity {
             }
             if (left <= 0) {
                 lastAuto = SystemClock.uptimeMillis();
+                GUARD.launched(lastAuto);
                 open();
                 return;
             }
@@ -182,9 +197,13 @@ public class VgActivity extends Activity {
         final List<String> o = new ArrayList<>();
         o.add("Continuar no modo VG");
         o.add("Ensinar o caminho até os canais");
+        o.add("Escolher qual app abre");
+        o.add(VgMode.calm(this) ? "Modo calmo: LIGADO (só abre o app)" : "Modo calmo: desligado");
+        o.add("O que o ajudante fez");
         final boolean hasSteps = !VgMode.steps(this).isEmpty();
         if (hasSteps) o.add("Esquecer o caminho ensinado");
         if (!VgBot.serviceOn()) o.add("Ligar o ajudante (acessibilidade)");
+        o.add("Atualizar o Leve Launcher (tem 1.0." + Updater.installedVersion(this) + ")");
         o.add("Sair do modo VG");
         dialogOpen = true;
         AlertDialog d = new AlertDialog.Builder(this, R.style.LeveDialog)
@@ -192,6 +211,21 @@ public class VgActivity extends Activity {
                 .setItems(o.toArray(new String[0]), (dd, which) -> {
                     String c = o.get(which);
                     if (c.startsWith("Ensinar")) teach();
+                    else if (c.startsWith("Escolher")) chooseApp();
+                    else if (c.startsWith("Atualizar")) new Updater(this).check();
+                    else if (c.startsWith("Modo calmo")) {
+                        boolean on = !VgMode.calm(this);
+                        VgMode.setCalm(this, on);
+                        Toast.makeText(this, on ? "Modo calmo ligado: ele só abre o app." : "Modo calmo desligado: ele leva até os canais.", Toast.LENGTH_LONG).show();
+                    } else if (c.startsWith("O que")) {
+                        dialogOpen = true;
+                        new AlertDialog.Builder(this, R.style.LeveDialog)
+                                .setTitle("O que o ajudante fez")
+                                .setMessage(VgBot.history())
+                                .setPositiveButton("OK", null)
+                                .setOnDismissListener(x -> dialogOpen = false)
+                                .show();
+                    }
                     else if (c.startsWith("Esquecer")) {
                         VgMode.saveSteps(this, new ArrayList<>());
                         Toast.makeText(this, "Caminho apagado.", Toast.LENGTH_SHORT).show();
@@ -224,6 +258,36 @@ public class VgActivity extends Activity {
             if (no != null) no.requestFocus();   // começa no "Não"
         });
         d.show();
+    }
+
+    /** Lista todos os apps: serve quando há mais de um YouCine ou o nome é diferente. */
+    private void chooseApp() {
+        android.content.pm.PackageManager pm = getPackageManager();
+        final java.util.TreeMap<String, String> apps = new java.util.TreeMap<>(String.CASE_INSENSITIVE_ORDER);
+        for (String cat : new String[]{android.content.Intent.CATEGORY_LAUNCHER, android.content.Intent.CATEGORY_LEANBACK_LAUNCHER}) {
+            try {
+                for (android.content.pm.ResolveInfo ri : pm.queryIntentActivities(
+                        new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory(cat), 0)) {
+                    String pk = ri.activityInfo.packageName;
+                    if (pk.equals(getPackageName()) || apps.containsValue(pk)) continue;
+                    String l = String.valueOf(ri.loadLabel(pm));
+                    apps.put(apps.containsKey(l) ? l + " (" + pk + ")" : l, pk);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        final List<String> names = new ArrayList<>(apps.keySet());
+        names.add(0, "Achar sozinho");
+        dialogOpen = true;
+        new AlertDialog.Builder(this, R.style.LeveDialog)
+                .setTitle("Qual app o VG abre?")
+                .setItems(names.toArray(new String[0]), (d, w) -> {
+                    VgMode.choose(this, w == 0 ? "" : apps.get(names.get(w)));
+                    GUARD.manual();
+                    info.setText("Vai abrir: " + names.get(w));
+                })
+                .setOnDismissListener(x -> dialogOpen = false)
+                .show();
     }
 
     private void teach() {

@@ -449,6 +449,77 @@ public class VgBotStressTest {
         check(11, "'YOUCINE - Melhores Momentos' é a entrada", VgBrain.isYmmN(VgBrain.norm("YOUCINE - Melhores Momentos")), "ok");
     }
 
+    // ================================================================== N12 "abre e fecha"
+    /** O problema visto na TV de verdade: conta quantas vezes o YouCine é aberto em 30 min. */
+    private static int[] openings(String kind, boolean guardOn) {
+        VgBrain b = new VgBrain("com.app.tv");
+        if (kind.equals("app-canais")) {
+            try { VgBrain.class.getDeclaredField("channelsApp").setBoolean(b, true); } catch (Exception ignored) { }
+        }
+        VgAutoGuard g = new VgAutoGuard();
+        int opens = 0, closes = 0;
+        boolean open = false;
+        long since = 0, leveSince = 0, next = 0;
+        for (long t = 100000; t < 100000 + 1800000; t += 250) {
+            if (!open) {                                   // tela VG (Leve): abre sozinha em 3 s
+                if (t - leveSince >= 3000 && (!guardOn || g.autoAllowed(t))) {
+                    open = true; since = t; opens++; g.launched(t);
+                }
+            } else if (kind.equals("crash") && t - since > 5000) {
+                open = false; closes++; leveSince = t; g.returned(t);
+            }
+            if (t < next) continue;
+            next = t + 1500;
+            VgBrain.Screen s = new VgBrain.Screen();
+            s.width = 1920; s.height = 1080;
+            if (!open) s.pkg = "com.leve.launchertv";
+            else if (t - since < 4000) s.pkg = "com.app.tv";                     // abertura
+            else if (kind.equals("sem-leitura")) s.pkg = "";
+            else if (kind.equals("sem-texto")) s.pkg = "com.app.tv";
+            else if (kind.equals("outro-pacote")) s.pkg = "com.app.player.core";
+            else s.pkg = "com.app.tv";
+            if (open && t - since >= 4000 && (kind.equals("desconhecida") || kind.equals("app-canais") || kind.equals("outro-pacote")))
+                for (int i = 0; i < 20; i++) s.add(new VgBrain.Node("Item " + i, 100 + (i % 5) * 300, 200 + (i / 5) * 200, 300 + (i % 5) * 300, 300 + (i / 5) * 200));
+            VgBrain.Action a = b.decide(s, t);
+            if (a.type == VgBrain.LAUNCH) { opens++; open = true; since = t; }
+            else if (a.type == VgBrain.BACK && open) { open = false; closes++; leveSince = t; g.returned(t); }
+        }
+        return new int[]{opens, closes};
+    }
+
+    @Test public void n12_cartao_so_de_imagem() {
+        VgBrain b = new VgBrain("com.app.tv");
+        List<VgBrain.Step> st = new ArrayList<>();
+        st.add(new VgBrain.Step("", "", "", 0.5f, 0.5f));
+        b.setTaught(st);
+        boolean inside = false;
+        int clicks = 0, wrong = 0, backs = 0;
+        for (long t = 100000; t < 700000; t += 1500) {
+            VgBrain.Screen s = new VgBrain.Screen();
+            s.width = 1920; s.height = 1080; s.pkg = "com.app.tv";
+            for (int i = 0; i < 9; i++) {
+                int x = 320 + (i % 3) * 640, y = 180 + (i / 3) * 360;
+                VgBrain.Node n = new VgBrain.Node(inside ? "Canal " + i : "", x - 150, y - 80, x + 150, y + 80);
+                n.clickable = true;
+                s.add(n);
+            }
+            VgBrain.Action x = b.decide(s, t);
+            if (x.type == VgBrain.CLICK) { clicks++; if (x.node == 4 && !inside) inside = true; else wrong++; }
+            else if (x.type != VgBrain.NONE) backs++;
+        }
+        check(12, "cartão só de imagem, ensinado: entra uma vez e fica", inside && clicks == 1 && wrong == 0 && backs == 0,
+                "cliques=" + clicks + " errados=" + wrong + " voltar/reabrir=" + backs);
+    }
+
+    @Test public void n12_abre_e_fecha() {
+        for (String k : new String[]{"desconhecida", "sem-texto", "sem-leitura", "outro-pacote", "app-canais", "crash"}) {
+            int[] semTrava = openings(k, false), comTrava = openings(k, true);
+            int limit = k.equals("crash") ? 45 : 2;
+            check(12, "abre e fecha: " + k, comTrava[0] <= limit,
+                    comTrava[0] + " aberturas em 30 min (sem a trava da tela: " + semTrava[0] + ")");
+        }
+    }
+
     @Test public void n10_impossivel() {
         Stats st = new Stats();
         for (int i = 0; i < 1500; i++) {

@@ -179,6 +179,20 @@ final class VgBrain {
     private int sigDrift;
     private long believeSince = -1;
     private boolean pendingYmm, ymmInside;
+    /** O app aberto pelo VG já é o "YouCine Melhores Momentos" (os canais): lá dentro não mexe. */
+    boolean channelsApp;
+    /** Modo calmo: só abre o app; lá dentro não clica em nada. */
+    boolean calm;
+    // proteção contra "abre e fecha": o Voltar saiu do app? então não usa mais Voltar no YouCine
+    private long lastBackAt = -1, noBackUntil;
+    private final java.util.Set<String> companions = new java.util.HashSet<>();
+    private String chasedPkg = "";
+    private long chasedAt;
+    private boolean backFromYouCine;
+    // relançar estando dentro do YouCine (travou/carregando/sem menu): no máximo 1 a cada 10 min
+    private long lastInsideRelaunch = -600000;
+    // já viu o YouCine "legível" (com menu)? app que não mostra texto: só observa
+    private boolean seenReadable;
     private java.util.Set<String> ymmLabels = new java.util.HashSet<>();
 
     private static java.util.Set<String> labels(Screen s) {
@@ -289,6 +303,8 @@ final class VgBrain {
 
     /** "YouCine Melhores Momentos" (onde ficam todos os canais), com ou sem emoji/variações. */
     static boolean isYmmN(String n) {
+        if (n.length() <= 80 && n.contains("youcine") && n.contains("melhores momentos")) return true;
+        if (n.length() <= 45 && n.startsWith("youcine melhores")) return true;   // nome cortado na tela
         if (n.isEmpty() || n.length() > 45 || !n.contains("melhores momentos")) return false;
         String rest = n.replace("melhores momentos", "").replace("youcine", "").replace("you cine", "")
                 .replace("-", "").replace(":", "").replace("|", "").trim();
@@ -627,6 +643,14 @@ final class VgBrain {
             return none("instalador aberto: esperando");
         }
 
+        boolean exited = pkg.equals("com.leve.launchertv") || (s.isHome && !isYouCine(s));
+        if (exited && backFromYouCine && lastBackAt >= 0 && now - lastBackAt < 5000) {
+            // o Voltar fechou o YouCine: nunca mais Voltar dentro dele (por 30 min)
+            noBackUntil = now + 30 * 60000L;
+            status = "o Voltar fechava o YouCine: desligado";
+        }
+        if (exited) backFromYouCine = false;
+
         // ---- o próprio Leve: a tela VG abre o YouCine sozinha
         if (pkg.equals("com.leve.launchertv")) {
             otherAppSince = -1;
@@ -635,6 +659,9 @@ final class VgBrain {
 
         // ---- volume / notificações por cima: não mexe
         if (pkg.contains("systemui") || pkg.contains("inputmethod") || pkg.contains("keyboard")) return none("painel do sistema");
+
+        // tela que o Android não deixa ler (vídeo, tela protegida, troca de app): não é "outro app"
+        if (pkg.isEmpty()) return none("tela sem leitura: esperando");
 
         if (!isYouCine(s)) {
             if (s.isHome) {
@@ -647,13 +674,39 @@ final class VgBrain {
             }
             long since = now - otherAppSince;
             long idle = now - lastUserActivity;
-            if (since >= OTHER_APP_GRACE && idle >= USER_GRACE) return launch("outro app aberto: voltar ao YouCine", now);
+            // no VG só dá para abrir o YouCine: se este app volta logo depois de abrir o YouCine, faz parte dele
+            if (companions.contains(pkg)) return none("app que faz parte do YouCine (" + pkg + "): deixa");
+            if (!pkg.contains("settings") && pkg.equals(chasedPkg) && lastLaunch - chasedAt <= 2000
+                    && otherAppSince - lastLaunch < 60000) {
+                companions.add(pkg);
+                return none("app que faz parte do YouCine (" + pkg + "): deixa");
+            }
+            if (since >= OTHER_APP_GRACE && idle >= USER_GRACE) {
+                Action a = launch("outro app aberto (" + pkg + "): voltar ao YouCine", now);
+                if (a.type == LAUNCH) {
+                    chasedPkg = pkg;
+                    chasedAt = now;
+                    otherAppPkg = "";
+                }
+                return a;
+            }
             return none("outro app aberto (" + pkg + "): esperando");
         }
         otherAppSince = -1;
         otherAppPkg = "";
 
         // ================= dentro do YouCine =================
+
+        if (calm) return none("modo calmo: só abre, não mexe");
+
+        // app "YouCine Melhores Momentos" separado: ele mesmo é a tela dos canais
+        if (channelsApp && pkg.equals(youcinePkg)) {
+            int r = findButton(s, RETRY_WORDS);
+            if (r >= 0) return act(s, CLICK, r, "erro: tentar de novo", now);
+            int c = findClose(s, true);
+            if (c >= 0) return dismiss(s, c, "fechar propaganda", now);
+            return none("no YouCine Melhores Momentos (canais)");
+        }
 
         // 1. assistindo: nunca atrapalha
         if (isPlayer(s)) {
@@ -692,7 +745,7 @@ final class VgBrain {
             if (upd >= 0 && (bar.isEmpty() || verifyFails > 1)) return act(s, CLICK, upd, "YouCine pediu atualização", now);
             if (verifyFails > 1 && !bar.isEmpty()) {
                 verifyFails = 0;
-                return act(BACK, -1, "algo na frente da aba de canais: voltar", now);
+                return back("algo na frente da aba de canais: voltar", now);
             }
         }
 
@@ -702,6 +755,7 @@ final class VgBrain {
         if (!bar.isEmpty()) {
             loadingSince = -1;
             backsWithoutMenu = 0;
+            seenReadable = true;
             insideChannels = false;
             if (ymmInside) believeInChannels = false;   // saiu do Melhores Momentos: voltou pro menu
             ymmInside = false;
@@ -776,17 +830,20 @@ final class VgBrain {
             if (tab >= 0) {
                 if (verifyFails >= 6) {
                     verifyFails = 0;
-                    return launch("a aba de canais não abre: abrir o YouCine de novo", now);
+                    return insideRelaunch("a aba de canais não abre: abrir o YouCine de novo", now);
                 }
                 verifySig = contentSig(s, bar);
                 verifyAt = now;
+                // caminho ensinado que é um cartão (não uma aba): a tela que abrir são os canais
+                if (!taught.isEmpty() && !bar.contains(tab) && stepIndex >= taught.size()) pendingYmm = true;
                 return act(s, CLICK, tab, verifyFails > 0 ? "ir para canais (tentativa " + (verifyFails + 1) + ")" : "ir para a aba de canais", now);
             }
             // menu sem "Canais" visível (rolado): volta pro começo
-            return act(BACK, -1, "menu sem a aba de canais", now);
+            return back("menu sem a aba de canais", now);
         }
 
         // 5. sem menu: dentro de Canais (lista/categoria) = deixa
+        if (pendingYmm && textCount(s) <= 2) return none("abrindo os canais");
         if (pendingYmm) {
             // abriu o Melhores Momentos: é aqui que estão os canais
             pendingYmm = false;
@@ -811,6 +868,7 @@ final class VgBrain {
 
         // 6. caminho ensinado (passo a passo)
         int t = taughtNode(s);
+        if (t >= 0 && idle >= USER_GRACE && stepIndex >= taught.size()) pendingYmm = true;   // último passo = canais
         if (t >= 0 && idle >= USER_GRACE) return act(s, CLICK, t, "caminho ensinado: passo " + (stepIndex + 1), now);
 
         // 7. "Canais" solto na tela (ex.: atalho grande na tela inicial do YouCine)
@@ -831,19 +889,36 @@ final class VgBrain {
         if (textCount(s) <= 2) {
             if (loadingSince < 0) loadingSince = now;
             if (now - loadingSince < LOADING_LIMIT) return none("carregando");
+            if (!seenReadable) return none("YouCine aberto (tela sem texto): só olhando");
             loadingSince = -1;
-            return launch("travou carregando: abrir de novo", now);
+            return insideRelaunch("travou carregando: abrir de novo", now);
         }
         loadingSince = -1;
 
         // 9. outra tela do YouCine (filme, busca, configurações…): volta pro menu
         if (idle < USER_GRACE + 2000) return none("pessoa mexendo em outra tela: esperando");
+        if (!seenReadable) return none("tela do YouCine que o ajudante não conhece: deixa");
         if (backsWithoutMenu >= 4) {
             backsWithoutMenu = 0;
-            return launch("não achou o menu: abrir de novo", now);
+            return insideRelaunch("não achou o menu: abrir de novo", now);
         }
         backsWithoutMenu++;
-        return act(BACK, -1, "voltar para o menu", now);
+        return back("voltar para o menu", now);
+    }
+
+    /** Voltar dentro do YouCine — a não ser que já tenha visto o Voltar fechar o app. */
+    private Action back(String why, long now) {
+        if (now < noBackUntil) return none(why + " (sem Voltar: ele fechava o YouCine)");
+        lastBackAt = now;
+        backFromYouCine = true;
+        return act(BACK, -1, why, now);
+    }
+
+    /** Reabrir o YouCine estando dentro dele: raro (1 vez a cada 10 min), senão vira "abre e fecha". */
+    private Action insideRelaunch(String why, long now) {
+        if (now - lastInsideRelaunch < 10 * 60000L) return none(why + " (esperando: já reabriu há pouco)");
+        lastInsideRelaunch = now;
+        return launch(why, now);
     }
 
     /** "OK"/"Entendi" logo abaixo de um texto de aviso (texto longo que não é botão). */
@@ -883,7 +958,7 @@ final class VgBrain {
         if (pop >= 0) return dismiss(s, pop, "fechar o que está na frente", now);
         int ack = findButton(s, ACK_WORDS);
         if (ack >= 0) return dismiss(s, ack, "aviso na frente: ok", now);
-        if (verifyFails == 2 || verifyFails == 4) return act(BACK, -1, "algo na frente: voltar", now);
+        if (verifyFails == 2 || verifyFails == 4) return back("algo na frente: voltar", now);
         return none("tentar de novo daqui a pouco");
     }
 
@@ -948,6 +1023,18 @@ final class VgBrain {
     private static int match(Screen s, Step st) {
         String t = norm(st.text.isEmpty() ? st.desc : st.text), d = norm(st.desc.isEmpty() ? st.text : st.desc);
         int byText = -1;
+        if (t.isEmpty() && d.isEmpty()) {
+            // botão só de imagem: vale o lugar dele na tela (com o mesmo id, se tiver)
+            double best = 0.05;
+            for (int i = 0; i < s.nodes.size(); i++) {
+                Node n = s.nodes.get(i);
+                if (!n.visible || !(n.clickable || n.focusable) || s.width <= 0 || s.height <= 0) continue;
+                if (!st.id.isEmpty() && !st.id.equals(n.id)) continue;
+                double dist = Math.hypot(n.cx() / (double) s.width - st.rx, n.cy() / (double) s.height - st.ry);
+                if (dist < best) { best = dist; byText = i; }
+            }
+            return byText;
+        }
         for (int i = 0; i < s.nodes.size(); i++) {
             Node n = s.nodes.get(i);
             if (!n.visible) continue;

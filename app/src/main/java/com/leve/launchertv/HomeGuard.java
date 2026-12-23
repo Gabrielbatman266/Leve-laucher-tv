@@ -53,6 +53,10 @@ final class HomeGuard {
      */
     static boolean isOtherHome(Context c, String pkg, String cls) {
         if (pkg.equals(c.getPackageName()) || !enabled(c) || paused()) return false;
+        // o YouCine (ou o app do modo VG) nunca é "launcher de fábrica", mesmo se ele se registrar como tela inicial
+        String lp = pkg.toLowerCase(java.util.Locale.ROOT);
+        if (lp.contains("youcine")) return false;
+        if (VgMode.isOn(c) && pkg.equals(VgMode.youCinePkg(c))) return false;
         if (otherHomes == null) listHomes(c);
         if (!otherHomes.contains(pkg)) return false;
         if (cls == null || cls.isEmpty() || cls.startsWith("android.")) return true;

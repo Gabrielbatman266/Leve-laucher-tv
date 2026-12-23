@@ -44,6 +44,40 @@ final class VgBot {
         return b == null ? "" : b.status;
     }
 
+    private static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
+
+    private static String lastWhy = "", lastScreen = "";
+
+    /** Guarda os nomes que apareceram na última tela do YouCine (para achar o botão certo). */
+    private static synchronized void remember(VgBrain.Screen s) {
+        StringBuilder b = new StringBuilder(s.pkg).append(" [").append(s.nodes.size()).append(" itens] ");
+        int k = 0;
+        for (VgBrain.Node n : s.nodes) {
+            String l = n.label();
+            if (!n.visible || l.isEmpty()) continue;
+            if (k++ > 0) b.append(" | ");
+            b.append(l.length() > 28 ? l.substring(0, 28) : l);
+            if (k >= 25) break;
+        }
+        if (k == 0) b.append("(nenhum texto)");
+        lastScreen = b.toString();
+    }
+
+    static synchronized void log(String what) {
+        String t = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(new java.util.Date());
+        LOG.addFirst(t + "  " + what);
+        while (LOG.size() > 20) LOG.removeLast();
+    }
+
+    /** As últimas coisas que o ajudante fez (para conferir se algo deu errado). */
+    static synchronized String history() {
+        if (LOG.isEmpty()) return "O ajudante ainda não fez nada.";
+        StringBuilder sb = new StringBuilder();
+        if (!lastScreen.isEmpty()) sb.append("Última tela do YouCine: ").append(lastScreen).append("\n\n");
+        for (String l : LOG) sb.append(l).append('\n');
+        return sb.toString();
+    }
+
     static boolean teaching() {
         return teaching;
     }
@@ -114,6 +148,8 @@ final class VgBot {
         AccessibilityService s = svc;
         if (brain == null) {
             brain = new VgBrain(VgMode.youCinePkg(s));
+            brain.calm = VgMode.calm(s);
+            brain.channelsApp = VgMode.isChannelsApp(s);
             brain.setTaught(VgMode.steps(s));
         }
         List<AccessibilityNodeInfo> refs = new ArrayList<>();
@@ -121,6 +157,11 @@ final class VgBot {
         try {
             long now = SystemClock.uptimeMillis();
             VgBrain.Action a = brain.decide(screen, now);
+            if (!a.why.equals(lastWhy) && !a.why.startsWith("calma")) {
+                lastWhy = a.why;
+                log((a.type == VgBrain.NONE ? "· " : "► ") + a.why);
+            }
+            if (brain.isYouCine(screen)) remember(screen);
             switch (a.type) {
                 case VgBrain.LAUNCH:
                     VgMode.launchYouCine(s);
@@ -306,7 +347,7 @@ final class VgBot {
                 src.recycle();
             }
         }
-        if (label.isEmpty() && desc.isEmpty() && id.isEmpty()) return;
+        if (label.isEmpty() && desc.isEmpty() && id.isEmpty() && rx <= 0) return;
         taught.add(new VgBrain.Step(label, id, desc, rx, ry));
     }
 }
