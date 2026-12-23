@@ -22,6 +22,15 @@ final class FakeYouCine {
     boolean leftMenu;            // menu na lateral em vez de em cima
     boolean selectedFlags = true; // o app marca a aba selecionada
     boolean descOnly;            // textos só na descrição (sem text)
+    long launchLagMs;            // TV Box lenta: demora até a tela do YouCine aparecer
+    long cardLagMs;              // … e até o cartão abrir
+    long pendingLaunch = -1, pendingCard = -1;
+    int cardClicks;
+    int realDepth = -1;          // tela do print: cartão em Recomendações → Livestream, tantas rolagens abaixo
+    boolean imageClick;          // só a imagem do cartão é clicável (o nome é um texto solto)
+    boolean liveOnly;            // hoje não tem o cartão, só o "Livestream"
+    int scrollPos;
+    void real(int depth) { realDepth = depth; channelHiddenInMenu = true; otherTabs = new String[]{"Recomendações", "Filmes", "Séries", "Infantil"}; tab = "Recomendações"; }
     boolean ymmCard;             // "YouCine Melhores Momentos" é um cartão na tela inicial (não aba)
     boolean flakyClick;          // clique de acessibilidade às vezes não pega (precisa tocar)
     boolean channelHiddenInMenu; // aba de canais escondida no fim do menu (rolagem)
@@ -72,7 +81,10 @@ final class FakeYouCine {
                 || (state == S.CHANNEL_LIST && pop == Pop.NONE) || (state == S.PLAYER && fromChannels);
     }
 
+    void scroll(int d) { if (state == S.HOME && pop == Pop.NONE) scrollPos = Math.max(0, scrollPos + d); }
+
     void go(S s) {
+        if (s == S.SPLASH || s == S.LAUNCHER) scrollPos = 0;
         state = s;
         stateSince = now;
     }
@@ -80,6 +92,8 @@ final class FakeYouCine {
     // ---------------- passagem do tempo
     void tick(long t) {
         now = t;
+        if (pendingLaunch >= 0 && t >= pendingLaunch) { pendingLaunch = -1; go(S.SPLASH); }
+        if (pendingCard >= 0 && t >= pendingCard) { pendingCard = -1; if (state == S.HOME) { go(S.CHANNEL_LIST); fromChannels = true; } }
         if (state == S.SPLASH && now - stateSince >= splashMs) {
             if (permissionFirst && launches <= 1 && !permissionDone) { permissionDone = true; go(S.PERMISSION); return; }
             if (crashOnStart && r.nextDouble() < 0.5) { go(S.LAUNCHER); return; }
@@ -196,6 +210,24 @@ final class FakeYouCine {
     }
 
     private void content(VgBrain.Screen s) {
+        if (realDepth >= 0) {
+            String[] low = {"VOD", "Shorts", "Previsão", "Perfil"};
+            for (int i = 0; i < 4; i++) add(s, low[i], 150 + i * 420, 1000).selected = selectedFlags && i == 0;
+            if (tab.equals(homeTab()) && scrollPos >= realDepth) {
+                add(s, "Livestream", 60, 330);
+                for (int i = liveOnly ? 1 : 0; i < 3; i++) {
+                    String nm = i == 0 ? "Youcine melhores momentos" : "Youcine Sport " + i;
+                    VgBrain.Node img = new VgBrain.Node("", 60 + i * 420, 420, 440 + i * 420, 640);
+                    img.id = imageClick ? "img:" + nm : "";
+                    img.clickable = img.focusable = imageClick;
+                    s.add(img);
+                    VgBrain.Node tx = add(s, nm, 60 + i * 420, 660);
+                    tx.clickable = tx.focusable = !imageClick;
+                }
+            }
+            for (int i = 0; i < 4; i++) add(s, "Filme " + tab + i, 60 + i * 420, 800);
+            return;
+        }
         if (tab.equals(channelLabel)) {
             String[] cats = {"Abertos", "Esportes", "Notícias", "Infantil 24h", "Filmes 24h", "Melhores Momentos"};
             for (int i = 0; i < cats.length; i++) add(s, cats[i], 400 + (i % 3) * 450, 300 + (i / 3) * 300);
@@ -268,7 +300,15 @@ final class FakeYouCine {
         }
         switch (state) {
             case HOME: {
-                if (ymmCard && lab.equals("YouCine Melhores Momentos")) { go(S.CHANNEL_LIST); fromChannels = true; return true; }
+                if (realDepth >= 0) {
+                    if (n.id.startsWith("img:")) lab = n.id.substring(4);
+                    if (lab.equals("Youcine melhores momentos") || lab.equals("Livestream")) {
+                        cardClicks++; go(S.PLAYER); fromChannels = true; return true;
+                    }
+                    if (lab.equals("VOD")) return true;
+                    if (!n.clickable) return false;
+                }
+                if (ymmCard && lab.equals("YouCine Melhores Momentos")) { cardClicks++; if (cardLagMs > 0) { pendingCard = now + cardLagMs; return true; } go(S.CHANNEL_LIST); fromChannels = true; return true; }
                 if (menuLabels().contains(lab)) {
                     tab = lab;
                     return true;
@@ -297,7 +337,7 @@ final class FakeYouCine {
             return;
         }
         switch (state) {
-            case PLAYER: go(fromChannels ? S.CHANNEL_LIST : S.DETAIL); break;
+            case PLAYER: go(realDepth >= 0 ? S.HOME : fromChannels ? S.CHANNEL_LIST : S.DETAIL); break;
             case CHANNEL_LIST: go(S.HOME); if (!ymmCard) tab = channelLabel; break;
             case DETAIL: case SEARCH: go(S.HOME); break;
             case HOME:
@@ -316,6 +356,7 @@ final class FakeYouCine {
         launches++;
         pop = Pop.NONE;
         fromChannels = false;
+        if (launchLagMs > 0) { pendingLaunch = now + launchLagMs; return; }
         go(S.SPLASH);
     }
 

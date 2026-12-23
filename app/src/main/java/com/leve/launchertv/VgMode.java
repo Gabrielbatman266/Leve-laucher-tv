@@ -71,6 +71,16 @@ final class VgMode {
         VgBot.reset();
     }
 
+    /** Cortina "Abrindo os canais…" por cima do YouCine. */
+    static boolean curtain(Context c) {
+        return p(c).getBoolean("curtain", true);
+    }
+
+    static void setCurtain(Context c, boolean on) {
+        p(c).edit().putBoolean("curtain", on).apply();
+        VgBot.reset();
+    }
+
     /** App escolhido na mão ("" = achar sozinho). */
     static String chosen(Context c) {
         return p(c).getString("chosen", "");

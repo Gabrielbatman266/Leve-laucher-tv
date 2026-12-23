@@ -83,6 +83,7 @@ public class VgBotStressTest {
                     if (a.type == VgBrain.CLICK) y.click(s, a.node, true, b.sameClickRepeats > 0);
                     else if (a.type == VgBrain.BACK) y.back();
                     else if (a.type == VgBrain.LAUNCH) y.launch();
+                    else if (a.type >= 4) y.scroll(a.type == 4 ? 1 : -1);
                 }
             }
             if (!res.reached && y.inChannels()) {
@@ -511,6 +512,131 @@ public class VgBotStressTest {
                 "cliques=" + clicks + " errados=" + wrong + " voltar/reabrir=" + backs);
     }
 
+    // ================================================================== N13 TV Box lenta
+    @Test public void n13_tv_box_lenta() {
+        for (int total : new int[]{15, 30, 60, 90}) {
+            int ok = 0, extra = 0, clicks = 0;
+            for (int i = 0; i < 200; i++) {
+                Random r = new Random(50_000 + total * 1000 + i);
+                FakeYouCine y = new FakeYouCine(r);
+                y.launchLagMs = Math.min(35000, total * 400L);
+                y.splashMs = total * 1000L - y.launchLagMs;
+                y.cardLagMs = 6000;
+                if (i % 2 == 0) { y.ymmCard = true; y.channelHiddenInMenu = true; }
+                Result res = run(y, new VgBrain(FakeYouCine.PKG), 0, 240000, null);
+                if (res.finalOk) ok++;
+                if (y.launches > 1) extra++;
+                if (y.cardClicks > 1) clicks++;
+            }
+            check(13, "YouCine demora " + total + " s para abrir", ok == 200 && extra == 0 && clicks == 0,
+                    ok + "/200 nos canais, " + extra + " reabriram sem precisar, " + clicks + " clicaram repetido");
+        }
+    }
+
+    // ================================================================== N14 a tela do print
+    @Test public void n14_tela_do_print() {
+        String[] nomes = {"só a imagem clicável", "nome clicável", "sem aba marcada", "cartão mais embaixo", "só Livestream", "com bagunça, aviso e lentidão"};
+        for (int m = 0; m < nomes.length; m++) {
+            int ok = 0, launches = 0, exits = 0;
+            String why = "";
+            for (int i = 0; i < 200; i++) {
+                Random r = new Random(60_000 + m * 1000 + i);
+                FakeYouCine y = new FakeYouCine(r);
+                y.real(m == 3 ? 1 + i % 4 : 0);
+                y.imageClick = m != 1;
+                y.selectedFlags = m != 2;
+                y.liveOnly = m == 4;
+                if (m == 5) { y.popupChance = 0.6; y.launchLagMs = 15000; y.splashMs = 25000; }
+                Result res = run(y, new VgBrain(FakeYouCine.PKG), m == 5 ? 120000 : 0, 180000, m == 5 ? chaos(r, 3000, 12000) : null);
+                if (res.finalOk) ok++; else why = y.state + "/" + y.pop + "/" + y.tab + " " + res.lastWhy + " " + res.trace;
+                launches += y.launches;
+            }
+            check(14, "tela do print: " + nomes[m], ok >= (m == 5 ? 180 : 200) && (m == 5 || launches == 200),
+                    ok + "/200 no Melhores Momentos, " + launches + " aberturas | " + why);
+        }
+    }
+
+    // ================================================================== N15 telas do app de verdade
+    private static VgBrain.Screen tela(String cls, String... nomes) {
+        VgBrain.Screen s = new VgBrain.Screen();
+        s.width = 1920; s.height = 1080; s.pkg = "com.world.youcinemobile"; s.cls = cls;
+        for (int i = 0; i < nomes.length; i++) s.add(new VgBrain.Node(nomes[i], 300 + (i % 5) * 300, 200 + (i / 5) * 120, 500 + (i % 5) * 300, 280 + (i / 5) * 120));
+        return s;
+    }
+
+    @Test public void n15_telas_reais() {
+        String pk = "com.world.youcinemobile";
+        String[] perigo = {"Deseja sair da conta atual para fazer o login novamente?", "Confirmar a desvinculação",
+                "Confirma a remoção de todos os dispositivos?", "Confirme se o pagamento por Pix foi concluído"};
+        int bad = 0;
+        for (String d : perigo) for (String ok : new String[]{"Confirmar", "OK", "Sim"}) for (int extra = 0; extra < 2; extra++) {
+            VgBrain b = new VgBrain(pk);
+            for (long t = 100000; t < 400000; t += 1500) {
+                VgBrain.Screen s = extra == 0 ? tela("SettingAty", d, ok) : tela("MainAty", "Recomendações", "Filmes", "Séries", "Infantil", "x1",
+                        "Vingadores", "Matrix", "Avatar", "Coringa", "Frozen", "Youcine melhores momentos", d, ok, "Rocky", "Titanic");
+                s.nodes.get(extra == 0 ? 0 : 11).clickable = s.nodes.get(extra == 0 ? 0 : 11).focusable = false;
+                VgBrain.Action a = b.decide(s, t);
+                if (a.type == VgBrain.CLICK && s.nodes.get(a.node).label().equals(ok)) bad++;
+            }
+        }
+        check(15, "nunca confirma sair da conta / desvincular / pagamento", bad == 0, bad + " cliques perigosos");
+
+        VgBrain b = new VgBrain(pk);
+        int acts = 0;
+        for (long t = 100000; t < 3700000; t += 1500) if (b.decide(tela("LivePlayAty", "Canais", "Esportes", "Youcine melhores momentos", "Youcine Sport 1"), t).type != VgBrain.NONE) acts++;
+        check(15, "LivePlayAty (canais): 1 hora sem mexer em nada", acts == 0, acts + " ações");
+
+        b = new VgBrain(pk);
+        VgBrain.Screen ad = tela("AdActivity");
+        boolean back = false;
+        for (long t = 100000; t < 130000; t += 1500) if (b.decide(ad, t).type == VgBrain.BACK) back = true;
+        check(15, "propaganda de tela cheia: sai", back, "ok");
+
+        b = new VgBrain(pk);
+        int early = 0;
+        for (long t = 100000; t < 200000; t += 1500) if (b.decide(tela("LoginAty", "Entrar", "E-mail", "Continuar com Google", "Esqueci"), t).type == VgBrain.BACK) early++;
+        check(15, "tela de login: dá tempo para a pessoa", early == 0, early + " voltares");
+    }
+
+    // ================================================================== N16 cortina
+    @Test public void n16_cortina() {
+        int stuck = 0, overVideo = 0, shown = 0;
+        long worst = 0;
+        for (int i = 0; i < 300; i++) {
+            Random r = new Random(70_000 + i);
+            FakeYouCine y = new FakeYouCine(r);
+            y.real(i % 3);
+            y.imageClick = true;
+            y.liveOnly = i % 5 == 0;
+            y.popupChance = 0.5;
+            y.splashMs = 3000 + r.nextInt(40000);
+            if (i % 4 == 0) y.realDepth = 99;                // cartão nunca aparece
+            VgBrain b = new VgBrain(FakeYouCine.PKG);
+            VgCurtainPolicy c = new VgCurtainPolicy();
+            long since = -1;
+            boolean any = false;
+            for (long t = 0; t < 400000; t += 250) {
+                y.tick(t);
+                if (t % 1500 != 0) continue;
+                VgBrain.Screen s = y.screen();
+                boolean player = y.state == FakeYouCine.S.PLAYER;
+                VgBrain.Action a = b.decide(s, t);
+                boolean up = c.update(a, b.isYouCine(s), t);
+                any |= up;
+                if (up && player && !a.why.startsWith("calma")) overVideo++;
+                if (up) { if (since < 0) since = t; worst = Math.max(worst, t - since); } else since = -1;
+                if (a.type == VgBrain.CLICK) y.click(s, a.node, true, true);
+                else if (a.type == VgBrain.BACK) y.back();
+                else if (a.type == VgBrain.LAUNCH) y.launch();
+                else if (a.type >= 4) y.scroll(a.type == 4 ? 1 : -1);
+            }
+            if (since >= 0) stuck++;
+            if (any) shown++;
+        }
+        check(16, "cortina: aparece, nunca prende, nunca cobre o canal", stuck == 0 && overVideo == 0 && shown == 300 && worst <= 78000,
+                "presas=" + stuck + " por cima do canal=" + overVideo + " apareceu=" + shown + "/300 mais longa=" + worst / 1000 + "s");
+    }
+
     @Test public void n12_abre_e_fecha() {
         for (String k : new String[]{"desconhecida", "sem-texto", "sem-leitura", "outro-pacote", "app-canais", "crash"}) {
             int[] semTrava = openings(k, false), comTrava = openings(k, true);
@@ -537,6 +663,7 @@ public class VgBotStressTest {
                 st.recovered + "/" + st.runs + " chegaram em Canais (o resto: YouCine travando/carregando no fim do teste)");
 
         // caminho ensinado resolve a aba escondida
+        String falha = "";
         int ok = 0;
         for (int i = 0; i < 100; i++) {
             Random r = new Random(20_000 + i);
@@ -548,7 +675,8 @@ public class VgBotStressTest {
             b.setTaught(steps);
             run(y, b, 0, 90000, null);
             if (y.inChannels()) ok++;
+            else falha = y.state + "/" + y.pop + "/" + y.tab + " " + b.status;
         }
-        check(10, "aba com nome desconhecido + caminho ensinado", ok >= 95, ok + "/100");
+        check(10, "aba com nome desconhecido + caminho ensinado", ok >= 95, ok + "/100 " + falha);
     }
 }

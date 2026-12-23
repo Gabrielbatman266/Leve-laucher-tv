@@ -24,7 +24,7 @@ import java.util.List;
 final class VgBot {
 
     private static final long TICK_ON = 1500, TICK_OFF = 10000;
-    private static final int MAX_NODES = 400;
+    private static final int MAX_NODES = 600;
 
     private static final Handler h = new Handler(Looper.getMainLooper());
     private static AccessibilityService svc;
@@ -46,6 +46,8 @@ final class VgBot {
 
     private static final java.util.ArrayDeque<String> LOG = new java.util.ArrayDeque<>();
 
+    private static VgCurtainPolicy curtain = new VgCurtainPolicy();
+    private static String actPkg = "", actCls = "";
     private static String lastWhy = "", lastScreen = "";
 
     /** Guarda os nomes que apareceram na última tela do YouCine (para achar o botão certo). */
@@ -91,6 +93,7 @@ final class VgBot {
 
     static void stop(AccessibilityService s) {
         if (svc != s) return;
+        VgCurtain.hide();
         svc = null;
         running = false;
         h.removeCallbacks(tick);
@@ -100,6 +103,8 @@ final class VgBot {
     static void reset() {
         h.post(() -> {
             brain = null;
+            curtain = new VgCurtainPolicy();
+            VgCurtain.hide();
             if (running) {
                 h.removeCallbacks(tick);
                 h.postDelayed(tick, 500);
@@ -136,8 +141,10 @@ final class VgBot {
                     step();
                 } else {
                     brain = null;
+                    VgCurtain.hide();
                 }
             } catch (Throwable t) {
+                VgCurtain.hide();
                 LeveApp.log("VgBot.tick", t);
             }
             h.postDelayed(this, next);
@@ -162,6 +169,7 @@ final class VgBot {
                 log((a.type == VgBrain.NONE ? "· " : "► ") + a.why);
             }
             if (brain.isYouCine(screen)) remember(screen);
+            VgCurtain.set(s, VgMode.curtain(s) && curtain.update(a, brain.isYouCine(screen), now));
             switch (a.type) {
                 case VgBrain.LAUNCH:
                     VgMode.launchYouCine(s);
@@ -173,6 +181,10 @@ final class VgBot {
                     if (a.node >= 0 && a.node < refs.size()) {
                         click(s, refs.get(a.node), screen.nodes.get(a.node), brain.sameClickRepeats > 0);
                     }
+                    break;
+                case VgBrain.SCROLL:
+                case VgBrain.SCROLL_BACK:
+                    scroll(refs, screen, a.type == VgBrain.SCROLL);
                     break;
                 default:
             }
@@ -190,8 +202,8 @@ final class VgBot {
     private static VgBrain.Screen snapshot(AccessibilityService s, List<AccessibilityNodeInfo> refs) {
         VgBrain.Screen sc = new VgBrain.Screen();
         DisplayMetrics dm = s.getResources().getDisplayMetrics();
-        sc.width = Math.max(dm.widthPixels, dm.heightPixels);
-        sc.height = Math.min(dm.widthPixels, dm.heightPixels);
+        sc.width = dm.widthPixels;
+        sc.height = dm.heightPixels;
         AccessibilityNodeInfo root;
         try {
             root = s.getRootInActiveWindow();
@@ -201,6 +213,12 @@ final class VgBot {
         if (root == null) return sc;
         sc.pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
         sc.cls = root.getClassName() == null ? "" : root.getClassName().toString();
+        if (sc.pkg.equals(actPkg)) sc.cls = actCls;   // nome da tela (Activity), melhor que o da view raiz
+        try {
+            android.media.AudioManager am = (android.media.AudioManager) s.getSystemService(android.content.Context.AUDIO_SERVICE);
+            sc.audio = am != null && am.isMusicActive();
+        } catch (Throwable ignored) {
+        }
         sc.isHome = VgMode.isOtherHome(s, sc.pkg);
         List<Integer> parents = new ArrayList<>();
         refs.add(root);
@@ -258,6 +276,20 @@ final class VgBot {
         return sc;
     }
 
+    /** Rola a maior lista vertical da tela. */
+    private static void scroll(List<AccessibilityNodeInfo> refs, VgBrain.Screen sc, boolean down) {
+        int best = -1;
+        long area = 0;
+        for (int i = 0; i < refs.size() && i < sc.nodes.size(); i++) {
+            VgBrain.Node v = sc.nodes.get(i);
+            if (!refs.get(i).isScrollable() || !v.visible || v.cls.contains("ViewPager") || v.cls.contains("Horizontal")) continue;
+            long ar = (long) (v.r - v.l) * (v.b - v.t);
+            if (ar >= area) { area = ar; best = i; }   // empate: a de dentro
+        }
+        if (best >= 0) refs.get(best).performAction(down
+                ? AccessibilityNodeInfo.ACTION_SCROLL_FORWARD : AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD);
+    }
+
     private static void click(AccessibilityService s, AccessibilityNodeInfo n, VgBrain.Node v, boolean tap) {
         boolean done = false;
         if (!tap) {
@@ -291,6 +323,13 @@ final class VgBot {
     static void onEvent(AccessibilityService s, AccessibilityEvent e) {
         if (svc == null) svc = s;
         int t = e.getEventType();
+        if (t == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && e.getPackageName() != null && e.getClassName() != null) {
+            String c = e.getClassName().toString();
+            if (c.contains("Activity") || !c.startsWith("android.")) {
+                actPkg = e.getPackageName().toString();
+                actCls = c.substring(c.lastIndexOf('.') + 1);
+            }
+        }
         if (t != AccessibilityEvent.TYPE_VIEW_CLICKED && t != AccessibilityEvent.TYPE_VIEW_SELECTED) return;
         if (!VgMode.isOn(s) && !teaching) return;
         CharSequence pkg = e.getPackageName();

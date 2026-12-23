@@ -186,7 +186,10 @@ public class VgActivity extends Activity {
         if (!VgMode.launchYouCine(this)) {
             info.setText("O YouCine não está instalado nesta TV Box.");
         } else {
-            info.setText("Abrindo o YouCine…");
+            info.setText("Abrindo o YouCine… pode demorar um pouco.");
+            // continua nesta tela depois de 1 min (não abriu): tenta de novo
+            left = 0;
+            ui.postDelayed(countdown, 60000);
         }
     }
 
@@ -199,6 +202,7 @@ public class VgActivity extends Activity {
         o.add("Ensinar o caminho até os canais");
         o.add("Escolher qual app abre");
         o.add(VgMode.calm(this) ? "Modo calmo: LIGADO (só abre o app)" : "Modo calmo: desligado");
+        o.add(VgMode.curtain(this) ? "Cortina \"Abrindo os canais\": LIGADA" : "Cortina \"Abrindo os canais\": desligada");
         o.add("O que o ajudante fez");
         final boolean hasSteps = !VgMode.steps(this).isEmpty();
         if (hasSteps) o.add("Esquecer o caminho ensinado");
@@ -212,7 +216,10 @@ public class VgActivity extends Activity {
                     String c = o.get(which);
                     if (c.startsWith("Ensinar")) teach();
                     else if (c.startsWith("Escolher")) chooseApp();
-                    else if (c.startsWith("Atualizar")) new Updater(this).check();
+                    else if (c.startsWith("Cortina")) {
+                        VgMode.setCurtain(this, !VgMode.curtain(this));
+                        Toast.makeText(this, VgMode.curtain(this) ? "Cortina ligada." : "Cortina desligada.", Toast.LENGTH_SHORT).show();
+                    } else if (c.startsWith("Atualizar")) new Updater(this).check();
                     else if (c.startsWith("Modo calmo")) {
                         boolean on = !VgMode.calm(this);
                         VgMode.setCalm(this, on);

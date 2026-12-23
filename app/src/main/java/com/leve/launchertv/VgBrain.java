@@ -63,6 +63,7 @@ final class VgBrain {
         String pkg = "", cls = "";
         int width = 1920, height = 1080;
         boolean isHome;          // é a tela inicial de fábrica (outro launcher)
+        boolean audio;          // está saindo som (canal/filme passando)
         final List<Node> nodes = new ArrayList<>();
 
         Node add(Node n) {
@@ -73,7 +74,7 @@ final class VgBrain {
 
     // ---------------------------------------------------------------- ações
 
-    static final int NONE = 0, CLICK = 1, BACK = 2, LAUNCH = 3;
+    static final int NONE = 0, CLICK = 1, BACK = 2, LAUNCH = 3, SCROLL = 4, SCROLL_BACK = 5;
 
     static final class Action {
         final int type;
@@ -88,7 +89,7 @@ final class VgBrain {
 
         @Override
         public String toString() {
-            return (type == NONE ? "nada" : type == CLICK ? "clicar #" + node : type == BACK ? "voltar" : "abrir YouCine")
+            return (type == NONE ? "nada" : type == CLICK ? "clicar #" + node : type == BACK ? "voltar" : type == LAUNCH ? "abrir YouCine" : "rolar")
                     + " (" + why + ")";
         }
     }
@@ -113,7 +114,7 @@ final class VgBrain {
     static final long LAUNCH_GAP = 6000;       // entre duas aberturas do YouCine
     static final long USER_GRACE = 4000;       // pessoa mexendo: espera
     static final long OTHER_APP_GRACE = 10000; // outro app aberto: espera antes de voltar
-    static final long LOADING_LIMIT = 25000;   // tela carregando há muito tempo
+    static final long LOADING_LIMIT = 90000;   // tela carregando há muito tempo
     static final long FOCUS_REST = 6000;       // foco parado numa aba que não é canais
     static final int MAX_LAUNCHES = 6;         // aberturas em 2 minutos antes de dar um tempo
     static final long LAUNCH_WINDOW = 120000;
@@ -130,7 +131,7 @@ final class VgBrain {
     static final String[] OTHER_TABS = {
             "inicio", "home", "principal", "filmes", "filme", "series", "serie", "animes", "anime", "novelas", "novela",
             "infantil", "kids", "desenhos", "documentarios", "doramas", "minha lista", "favoritos", "historico",
-            "buscar", "busca", "pesquisar", "procurar", "search", "configuracoes", "ajustes", "perfil", "conta", "eu",
+            "recomendacoes", "recomendados", "vod", "shorts", "previsao", "buscar", "busca", "pesquisar", "procurar", "search", "configuracoes", "ajustes", "perfil", "conta", "eu",
             "movies", "tv shows", "shows", "peliculas", "mi lista", "lancamentos", "categorias", "esportes", "vip"};
 
     /** Botão "tentar de novo" em tela de erro. */
@@ -150,6 +151,17 @@ final class VgBrain {
             "got it", "continue", "accept", "agree", "aceptar", "permitir", "allow", "permitir sempre",
             "durante o uso do app", "while using the app"};
 
+    /** Avisos em que o ajudante NUNCA confirma: conta, pagamento, apagar. */
+    static final String[] DANGER = {"sair da conta", "desvincul", "desconectar", "remocao", "remover", "excluir", "apagar",
+            "pagamento", "pedido", "comprar", "renovacao", "senha", "log out", "logout", "payment", "adulto"};
+
+    /** Telas de conta/pagamento: a pessoa pode estar digitando ou lendo com calma. */
+    static final String[] CALM_CLASS = {"login", "account", "order", "pwd", "password", "phone", "email", "redemption", "exchange", "bind"};
+
+    /** Avisos de que o canal não tocou. */
+    static final String[] PLAY_ERROR = {"falha na reproducao", "problema de internet", "rede e anormal", "rede foi desconectada",
+            "problema n reproducao", "falha na conexao"};
+
     static final String[] UPDATE_WORDS = {"atualizar", "atualizar agora", "update", "update now", "actualizar"};
 
     /** Janela de app travado (sistema). */
@@ -161,7 +173,7 @@ final class VgBrain {
             "cerrar aplicacion", "cerrar"};
 
     /** Tela de vídeo (player). */
-    static final String[] PLAYER_CLASS_MARKS = {"player", "video", "exo", "ijk", "playback", "fullscreen", "vlc", "surface", "texture"};
+    static final String[] PLAYER_CLASS_MARKS = {"playaty", "playactivity", "player", "video", "exo", "ijk", "playback", "fullscreen", "vlc", "surface", "texture"};
 
     // ---------------------------------------------------------------- estado
 
@@ -185,6 +197,12 @@ final class VgBrain {
     boolean calm;
     // proteção contra "abre e fecha": o Voltar saiu do app? então não usa mais Voltar no YouCine
     private long lastBackAt = -1, noBackUntil;
+    // TV Box lenta: quanto esperar o YouCine aparecer / o menu carregar / o cartão abrir
+    static final long SLOW_OPEN = 45000, SLOW_MENU = 60000, SLOW_CARD = 10000;
+    private boolean seenSinceLaunch = true, inside, menuThisEntry;
+    private static final String[] HOME_TABS = {"recomendacoes", "recomendados", "vod", "inicio", "home", "principal", "tela inicial", "para voce"};
+    private long homeTabAt = -60000;
+    private long enteredAt, cardClickAt = -1;
     private final java.util.Set<String> companions = new java.util.HashSet<>();
     private String chasedPkg = "";
     private long chasedAt;
@@ -312,12 +330,110 @@ final class VgBrain {
     }
 
     private int findYmm(Screen s) {
+        int hidden = -1;
         for (int i = 0; i < s.nodes.size(); i++) {
             Node n = s.nodes.get(i);
-            if (!n.visible || !(n.clickable || n.focusable) || banned(n)) continue;
-            if (isYmmN(n.nlabel()) && n.nlabel().contains("youcine")) return i;
+            if (!isYmmN(n.nlabel()) || !n.nlabel().contains("youcine")) continue;
+            int target = i;
+            if (!(n.clickable || n.focusable)) {
+                // o nome é só um texto embaixo da imagem: quem recebe o clique é a imagem logo acima
+                double best = Math.max(60, s.height * 0.08);
+                for (int k = 0; k < s.nodes.size(); k++) {
+                    Node c = s.nodes.get(k);
+                    if (!c.clickable || !c.nlabel().isEmpty() || c.cx() < n.l - 40 && c.r < n.l || c.l > n.r) continue;
+                    if (Math.abs(c.l - n.l) > s.width * 0.06) continue;
+                    double gap = Math.abs(n.t - c.b);
+                    if (c.t < n.t && gap < best) { best = gap; target = k; }
+                }
+            }
+            if (banned(s.nodes.get(target))) continue;
+            if (n.visible) return target;
+            if (hidden < 0) hidden = target;   // fora da tela, mas já carregado: dá para clicar assim mesmo
         }
-        return -1;
+        return hidden;
+    }
+
+    /** Tela inicial do YouCine de verdade (Recomendações / Livestream). */
+    private static boolean looksReal(Screen s) {
+        for (Node n : s.nodes) if (n.nlabel().equals("recomendacoes") || n.nlabel().equals("livestream")) return true;
+        return false;
+    }
+
+    private Action clickCard(Screen s, int ymm, long now) {
+        pendingYmm = true;
+        // TV Box lenta: já clicou, dá tempo de abrir antes de clicar de novo
+        if (cardClickAt >= 0 && now - cardClickAt < SLOW_CARD) return none("abrindo o Melhores Momentos: esperando");
+        if (cardClickAt >= 0 && now - cardClickAt < 60000) {
+            // o cartão não abriu: pode ter um aviso (só "OK") na frente
+            int ok = findButton(s, ACK_WORDS);
+            cardClickAt = -1;
+            if (ok >= 0) return dismiss(s, ok, "aviso na frente do cartão: ok", now);
+        }
+        cardClickAt = now;
+        return act(s, CLICK, ymm, "entrar em YouCine Melhores Momentos", now);
+    }
+
+    private int scrolls, scrollsBack;
+    private long lastScroll = -60000, liveSince = -1, searchPausedUntil;
+    private boolean pendingLive;
+    private long adSince = -1, playErrSince = -1;
+
+    private void resetSearch() {
+        scrolls = 0;
+        scrollsBack = 0;
+        liveSince = -1;
+        searchPausedUntil = 0;
+        homeTabAt = -60000;
+    }
+
+    /**
+     * O cartão não está na tela: vai para Recomendações, desce até achar e, se não achar, abre "Livestream".
+     * Nunca usa o Voltar (na tela inicial ele fecha o YouCine). null = não há o que procurar aqui.
+     */
+    private Action searchCard(Screen s, long now) {
+        int home = -1;
+        boolean atHome = false;
+        String[] hs = normed(HOME_TABS);
+        for (int h = 0; h < hs.length && home < 0; h++) {
+            for (int i = 0; i < s.nodes.size(); i++) {
+                Node n = s.nodes.get(i);
+                if (!n.visible || !n.nlabel().equals(hs[h]) || !(n.clickable || n.focusable)) continue;
+                home = i;
+                atHome = n.selected || n.checked;
+                break;
+            }
+        }
+        if (home < 0 && scrolls == 0) return null;
+        if (home >= 0 && !atHome && now - homeTabAt > 60000 && scrolls == 0) {
+            homeTabAt = now;
+            return act(s, CLICK, home, "ir para o início do YouCine", now);
+        }
+        if (now < searchPausedUntil) return channelTab(s, tabBar(s)) >= 0 ? null : none("não achei o Melhores Momentos: tento de novo já já");
+        if (now - homeTabAt < 5000) return none("início do YouCine carregando");
+        if (scrollsBack > 0) {
+            scrollsBack--;
+            if (scrollsBack == 0) { scrolls = 0; searchPausedUntil = now + 60000; homeTabAt = -60000; }
+            return act(SCROLL_BACK, -1, "voltar para o alto da tela", now);
+        }
+        for (int i = 0; i < s.nodes.size(); i++) {
+            Node n = s.nodes.get(i);
+            if (!n.visible || !n.nlabel().equals("livestream") || banned(n)) continue;
+            if (liveSince < 0) liveSince = now;
+            if (now - liveSince < 6000) return none("Livestream carregando");
+            if (now - liveSince < 60000) {
+                liveSince = now - 60000;   // só uma tentativa por busca
+                pendingLive = true;
+                return act(s, CLICK, i, "abrir Livestream", now);
+            }
+        }
+        if (now - lastScroll < 2500) return none("procurando o Melhores Momentos");
+        if (scrolls < 5) {
+            scrolls++;
+            lastScroll = now;
+            return act(SCROLL, -1, "descer para achar o Melhores Momentos", now);
+        }
+        scrollsBack = scrolls;
+        return none("não achei descendo: volta para o alto");
     }
 
     static boolean isOtherTab(String label) {
@@ -334,6 +450,15 @@ final class VgBrain {
         String p = s.pkg == null ? "" : s.pkg.toLowerCase(Locale.ROOT);
         if (!youcinePkg.isEmpty() && p.equals(youcinePkg.toLowerCase(Locale.ROOT))) return true;
         return p.contains("youcine") || p.contains("myfamilycinema") || p.contains("my.family.cinema");
+    }
+
+    /** Tem um vídeo (mesmo pequeno) na tela. */
+    static boolean hasVideo(Screen s) {
+        for (Node n : s.nodes) {
+            if (n.cls != null && (n.cls.contains("SurfaceView") || n.cls.contains("TextureView"))
+                    && (n.r - n.l) * (long) (n.b - n.t) > s.width * (long) s.height / 10) return true;
+        }
+        return false;
     }
 
     static boolean isPlayer(Screen s) {
@@ -408,6 +533,7 @@ final class VgBrain {
     }
 
     private int findButton(Screen s, String[] words) {
+        if ((words == ACK_WORDS || words == UPDATE_WORDS) && containsAny(allText(s), DANGER)) return -1;
         String[] ws = normed(words);
         for (String nw : ws) {
             for (int i = 0; i < s.nodes.size(); i++) {
@@ -473,7 +599,7 @@ final class VgBrain {
             String id = norm(n.id);
             String d = norm(n.desc);
             if (!n.nlabel().isEmpty() && !n.nlabel().equals(d)) continue;
-            if (id.endsWith("close") || id.endsWith("_close") || id.contains("btn_close") || id.contains("iv_close")
+            if (id.endsWith("close") || id.endsWith("_close") || id.contains("btn_close") || id.contains("iv_close") || id.contains("ivclose")
                     || id.contains("skip") || d.equals("fechar") || d.equals("close")) return i;
         }
         return -1;
@@ -522,6 +648,7 @@ final class VgBrain {
         if (now - lastBotAction < 800) return;
         lastUserActivity = now;
         if (label == null) return;
+        pendingYmm = false;   // a pessoa clicou em outra coisa: a próxima tela não é a dos canais
         if (channelScore(label) > 0 || isTaughtTarget(label)) {
             believeInChannels = true;
             insideChannels = false;
@@ -569,6 +696,9 @@ final class VgBrain {
             lastAction = now;
             lastBotAction = now;
             if (type == LAUNCH) {
+                seenSinceLaunch = false;
+                inside = false;
+                cardClickAt = -1;
                 lastLaunch = now;
                 launches.add(now);
                 believeInChannels = false;
@@ -650,6 +780,12 @@ final class VgBrain {
             status = "o Voltar fechava o YouCine: desligado";
         }
         if (exited) backFromYouCine = false;
+        if (!isYouCine(s)) {
+            if (exited) inside = false;
+        } else {
+            seenSinceLaunch = true;
+            if (!inside) { inside = true; enteredAt = now; menuThisEntry = false; resetSearch(); }
+        }
 
         // ---- o próprio Leve: a tela VG abre o YouCine sozinha
         if (pkg.equals("com.leve.launchertv")) {
@@ -666,6 +802,7 @@ final class VgBrain {
         if (!isYouCine(s)) {
             if (s.isHome) {
                 otherAppSince = -1;
+                if (!seenSinceLaunch && now - lastLaunch < SLOW_OPEN) return none("YouCine abrindo (TV Box lenta): esperando");
                 return launch("tela inicial de fábrica: abrir YouCine", now);
             }
             if (!pkg.equals(otherAppPkg)) {
@@ -709,7 +846,29 @@ final class VgBrain {
         }
 
         // 1. assistindo: nunca atrapalha
-        if (isPlayer(s)) {
+        String cn = norm(s.cls);
+        // propaganda de tela cheia (Google): fecha no X; se não tem X que dê para ver, Voltar depois de 12 s
+        if (cn.endsWith("adactivity")) {
+            if (adSince < 0) adSince = now;
+            int x = findClose(s, false);
+            if (x >= 0) return act(s, CLICK, x, "fechar propaganda", now);
+            if (now - adSince < 12000) return none("propaganda: esperando poder fechar");
+            adSince = now;
+            return act(BACK, -1, "sair da propaganda", now);
+        }
+        adSince = -1;
+
+        // canal que não toca: sem som e com aviso de falha por 45 s = sai e entra de novo
+        if (isPlayer(s) && !s.audio && containsAny(text, PLAY_ERROR)) {
+            if (playErrSince < 0) playErrSince = now;
+            if (now - playErrSince >= 45000 && now - lastUserActivity >= 15000) {
+                playErrSince = -1;
+                return act(BACK, -1, "o canal não tocou: entrar de novo", now);
+            }
+        } else playErrSince = -1;
+
+        if (isPlayer(s) || (s.audio && tabBar(s).isEmpty())) {
+            pendingLive = false;
             loadingSince = -1;
             backsWithoutMenu = 0;
             return none("assistindo");
@@ -756,6 +915,7 @@ final class VgBrain {
             loadingSince = -1;
             backsWithoutMenu = 0;
             seenReadable = true;
+            menuThisEntry = true;
             insideChannels = false;
             if (ymmInside) believeInChannels = false;   // saiu do Melhores Momentos: voltou pro menu
             ymmInside = false;
@@ -764,7 +924,7 @@ final class VgBrain {
             int taughtSel = taughtSelected(s);
             if (taughtSel >= 0) selected = s.nodes.get(taughtSel).label();
             // conferência do último clique em Canais
-            if (verifyAt >= 0 && now - verifyAt >= 1300) {
+            if (verifyAt >= 0 && now - verifyAt >= 2800) {
                 int sigNow = contentSig(s, bar);
                 boolean worked = selected != null
                         ? channelScore(selected) > 0 || isTaughtTarget(selected)
@@ -818,13 +978,14 @@ final class VgBrain {
             if (idle < USER_GRACE) return none("pessoa mexendo: esperando");
             int tab = taughtNode(s);
             if (tab < 0) tab = channelTab(s, bar);
-            // "YouCine Melhores Momentos" fora do menu (cartão na tela): é a entrada dos canais
+            // "YouCine Melhores Momentos" é um cartão em Recomendações → Livestream: é a entrada dos canais
             boolean tabIsYmm = tab >= 0 && isYmmN(s.nodes.get(tab).nlabel());
-            if (!tabIsYmm) {
+            if (!tabIsYmm && taught.isEmpty()) {
                 int ymm = findYmm(s);
-                if (ymm >= 0 && !bar.contains(ymm)) {
-                    pendingYmm = true;
-                    return act(s, CLICK, ymm, "entrar em YouCine Melhores Momentos", now);
+                if (ymm >= 0 && !bar.contains(ymm)) return clickCard(s, ymm, now);
+                if (tab < 0 || looksReal(s)) {
+                    Action a = searchCard(s, now);
+                    if (a != null) return a;
                 }
             }
             if (tab >= 0) {
@@ -838,11 +999,24 @@ final class VgBrain {
                 if (!taught.isEmpty() && !bar.contains(tab) && stepIndex >= taught.size()) pendingYmm = true;
                 return act(s, CLICK, tab, verifyFails > 0 ? "ir para canais (tentativa " + (verifyFails + 1) + ")" : "ir para a aba de canais", now);
             }
-            // menu sem "Canais" visível (rolado): volta pro começo
             return back("menu sem a aba de canais", now);
         }
 
         // 5. sem menu: dentro de Canais (lista/categoria) = deixa
+        if (pendingLive && textCount(s) > 2) {
+            pendingLive = false;
+            pendingYmm = true;   // página Livestream: se o cartão estiver aqui entra nele, senão fica nela
+            cardClickAt = -1;
+            int y = findYmm(s);
+            if (y >= 0) return clickCard(s, y, now);
+        }
+        if (scrolls > 0 && now - lastScroll < 20000 && !pendingYmm && !ymmInside && idle >= USER_GRACE) {
+            // desceu tanto que o menu sumiu da tela: continua a busca
+            int y = findYmm(s);
+            if (y >= 0) return clickCard(s, y, now);
+            Action a = searchCard(s, now);
+            if (a != null) return a;
+        }
         if (pendingYmm && textCount(s) <= 2) return none("abrindo os canais");
         if (pendingYmm) {
             // abriu o Melhores Momentos: é aqui que estão os canais
@@ -856,7 +1030,7 @@ final class VgBrain {
         }
         if (ymmInside) {
             // continua dentro enquanto a tela parece a do Melhores Momentos (ou a pessoa está mexendo)
-            if (overlap(labels(s), ymmLabels) >= 0.3 || idle < USER_GRACE + 2000) return none("nos canais (YouCine Melhores Momentos)");
+            if (overlap(labels(s), ymmLabels) >= 0.3 || hasVideo(s) || idle < USER_GRACE + 2000) return none("nos canais (YouCine Melhores Momentos)");
             ymmInside = false;
             insideChannels = false;
             believeInChannels = false;
@@ -888,6 +1062,7 @@ final class VgBrain {
         // 8. carregando (quase nada na tela)
         if (textCount(s) <= 2) {
             if (loadingSince < 0) loadingSince = now;
+            if (menuThisEntry) return none("tela só com imagem (vídeo?): deixa");
             if (now - loadingSince < LOADING_LIMIT) return none("carregando");
             if (!seenReadable) return none("YouCine aberto (tela sem texto): só olhando");
             loadingSince = -1;
@@ -898,6 +1073,9 @@ final class VgBrain {
         // 9. outra tela do YouCine (filme, busca, configurações…): volta pro menu
         if (idle < USER_GRACE + 2000) return none("pessoa mexendo em outra tela: esperando");
         if (!seenReadable) return none("tela do YouCine que o ajudante não conhece: deixa");
+        if (hasVideo(s)) return none("vídeo na tela: deixa");
+        if (idle < 120000 && containsAny(cn, CALM_CLASS)) return none("tela de conta: esperando a pessoa");
+        if (!menuThisEntry && now - enteredAt < SLOW_MENU) return none("YouCine carregando (TV Box lenta): esperando");
         if (backsWithoutMenu >= 4) {
             backsWithoutMenu = 0;
             return insideRelaunch("não achou o menu: abrir de novo", now);
@@ -923,6 +1101,7 @@ final class VgBrain {
 
     /** "OK"/"Entendi" logo abaixo de um texto de aviso (texto longo que não é botão). */
     private int dialogButton(Screen s, List<Integer> bar) {
+        if (containsAny(allText(s), DANGER)) return -1;
         String[] ack = normed(ACK_WORDS);
         String[] weak = normed(DISMISS_WORDS);
         for (int i = 0; i < s.nodes.size(); i++) {
@@ -1013,7 +1192,6 @@ final class VgBrain {
             int i = match(s, st);
             if (i >= 0) {
                 stepIndex = Math.min(k + 1, taught.size());
-                if (stepIndex >= taught.size()) believeInChannels = true;
                 return i;
             }
         }

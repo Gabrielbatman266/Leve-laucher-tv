@@ -1,12 +1,12 @@
 package com.leve.launchertv;
 
 /**
- * Trava do "abre e fecha": se o YouCine aberto pela tela VG volta para ela em menos de 1 min
+ * Trava do "abre e fecha": se o YouCine aberto pela tela VG volta para ela em menos de 1 min e meio
  * três vezes seguidas, a tela espera 2 minutos antes de abrir de novo (o botão continua funcionando).
  */
 final class VgAutoGuard {
 
-    static final long QUICK = 60000, PAUSE = 2 * 60000L;
+    static final long QUICK = 90000, PAUSE = 2 * 60000L;
 
     private long lastLaunch = -1, pauseUntil;
     private int quick;
