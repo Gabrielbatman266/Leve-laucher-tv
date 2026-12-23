@@ -31,6 +31,7 @@ public class VgActivity extends Activity {
 
     private static final int COUNT = 3;
     private static final long NET_WAIT = 45000;
+    static volatile boolean visible;
     private static long lastAuto;
     static final VgAutoGuard GUARD = new VgAutoGuard();
 
@@ -61,6 +62,7 @@ public class VgActivity extends Activity {
         big.setPadding(dp(60), dp(28), dp(60), dp(28));
         big.setOnClickListener(v -> {
             GUARD.manual();
+            VgMode.clearAutoCalm();
             open();
         });
         big.setOnLongClickListener(v -> true);   // segurar OK não faz nada
@@ -119,6 +121,7 @@ public class VgActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        visible = true;
         if (!VgMode.isOn(this)) {
             finish();
             return;
@@ -156,6 +159,7 @@ public class VgActivity extends Activity {
     @Override
     protected void onPause() {
         super.onPause();
+        visible = false;
         ui.removeCallbacks(countdown);
     }
 
@@ -199,10 +203,10 @@ public class VgActivity extends Activity {
         ui.removeCallbacks(countdown);
         final List<String> o = new ArrayList<>();
         o.add("Continuar no modo VG");
-        o.add("Ensinar o caminho até os canais");
+        o.add("Ensinar onde fica o Melhores Momentos");
         o.add("Escolher qual app abre");
         o.add(VgMode.calm(this) ? "Modo calmo: LIGADO (só abre o app)" : "Modo calmo: desligado");
-        o.add(VgMode.curtain(this) ? "Cortina \"Abrindo os canais\": LIGADA" : "Cortina \"Abrindo os canais\": desligada");
+        o.add(VgMode.curtain(this) ? "Faixa do ajudante: LIGADA" : "Faixa do ajudante: desligada");
         o.add("O que o ajudante fez");
         final boolean hasSteps = !VgMode.steps(this).isEmpty();
         if (hasSteps) o.add("Esquecer o caminho ensinado");
@@ -216,9 +220,9 @@ public class VgActivity extends Activity {
                     String c = o.get(which);
                     if (c.startsWith("Ensinar")) teach();
                     else if (c.startsWith("Escolher")) chooseApp();
-                    else if (c.startsWith("Cortina")) {
+                    else if (c.startsWith("Faixa")) {
                         VgMode.setCurtain(this, !VgMode.curtain(this));
-                        Toast.makeText(this, VgMode.curtain(this) ? "Cortina ligada." : "Cortina desligada.", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, VgMode.curtain(this) ? "Faixa ligada." : "Faixa desligada.", Toast.LENGTH_SHORT).show();
                     } else if (c.startsWith("Atualizar")) new Updater(this).check();
                     else if (c.startsWith("Modo calmo")) {
                         boolean on = !VgMode.calm(this);
@@ -304,7 +308,7 @@ public class VgActivity extends Activity {
         }
         VgBot.startTeaching();
         teachStartedAt = SystemClock.uptimeMillis();
-        Toast.makeText(this, "Agora abra o YouCine e clique na aba de canais. Depois aperte Home.",
+        Toast.makeText(this, "Vou abrir o YouCine. Vá até o Melhores Momentos e aperte OK em cima dele.",
                 Toast.LENGTH_LONG).show();
         open();
     }

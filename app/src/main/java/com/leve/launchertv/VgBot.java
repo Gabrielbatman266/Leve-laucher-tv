@@ -62,6 +62,15 @@ final class VgBot {
             if (k >= 25) break;
         }
         if (k == 0) b.append("(nenhum texto)");
+        // itens só de imagem: nome interno e lugar na tela (em %)
+        k = 0;
+        for (VgBrain.Node n : s.nodes) {
+            if (!n.visible || !n.label().isEmpty() || !(n.clickable || n.focusable) || s.width <= 0 || s.height <= 0) continue;
+            if (n.r - n.l > s.width * 0.95) continue;
+            b.append(k == 0 ? "\nSó imagem: " : " | ").append(shortId(n.id)).append(' ')
+                    .append(n.cx() * 100 / s.width).append(',').append(n.cy() * 100 / s.height);
+            if (++k >= 20) break;
+        }
         lastScreen = b.toString();
     }
 
@@ -120,7 +129,9 @@ final class VgBot {
     static void startTeaching() {
         taught.clear();
         teaching = true;
-        teachUntil = SystemClock.uptimeMillis() + 120000;
+        h.removeCallbacks(tick);
+        h.postDelayed(tick, 500);
+        teachUntil = SystemClock.uptimeMillis() + 180000;
     }
 
     /** Termina a gravação e devolve o que foi gravado (no máximo 3 cliques). */
@@ -141,7 +152,14 @@ final class VgBot {
                     step();
                 } else {
                     brain = null;
-                    VgCurtain.hide();
+                    if (teaching && SystemClock.uptimeMillis() > teachUntil) teaching = false;
+                    if (teaching) {
+                        next = TICK_ON;
+                        VgCurtain.set(svc, VgActivity.visible ? null
+                                : "APRENDENDO: vá até o Melhores Momentos e aperte OK em cima dele, uma vez.");
+                    } else {
+                        VgCurtain.hide();
+                    }
                 }
             } catch (Throwable t) {
                 VgCurtain.hide();
@@ -169,7 +187,10 @@ final class VgBot {
                 log((a.type == VgBrain.NONE ? "· " : "► ") + a.why);
             }
             if (brain.isYouCine(screen)) remember(screen);
-            VgCurtain.set(s, VgMode.curtain(s) && curtain.update(a, brain.isYouCine(screen), now));
+            boolean strip = curtain.update(a, brain.isYouCine(screen), now) && VgMode.curtain(s);
+            VgCurtain.set(s, !strip ? null : lastWhy.startsWith("não achei") || lastWhy.startsWith("cliquei")
+                    ? "Ajudante: " + lastWhy + "\nMe ensine uma vez: Home → Opções → Ensinar onde fica o Melhores Momentos."
+                    : "Ajudante: " + lastWhy);
             switch (a.type) {
                 case VgBrain.LAUNCH:
                     VgMode.launchYouCine(s);
@@ -198,6 +219,18 @@ final class VgBot {
         }
     }
 
+    private static AccessibilityNodeInfo appRoot(AccessibilityService s) {
+        try {
+            for (android.view.accessibility.AccessibilityWindowInfo w : s.getWindows()) {   // de cima para baixo
+                if (w.getType() != android.view.accessibility.AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r != null && !s.getPackageName().contentEquals(String.valueOf(r.getPackageName()))) return r;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     /** Foto da tela ativa (no máximo 400 itens, em largura). */
     private static VgBrain.Screen snapshot(AccessibilityService s, List<AccessibilityNodeInfo> refs) {
         VgBrain.Screen sc = new VgBrain.Screen();
@@ -209,6 +242,11 @@ final class VgBot {
             root = s.getRootInActiveWindow();
         } catch (Throwable t) {
             root = null;
+        }
+        // a "tela ativa" veio vazia ou é a faixa do próprio Leve: pega a janela do app que está embaixo
+        if (root == null || (s.getPackageName().contentEquals(String.valueOf(root.getPackageName())) && !VgActivity.visible)) {
+            AccessibilityNodeInfo app = appRoot(s);
+            if (app != null) root = app;
         }
         if (root == null) return sc;
         sc.pkg = root.getPackageName() == null ? "" : root.getPackageName().toString();
@@ -337,7 +375,7 @@ final class VgBot {
         if (pkg == null || yc.isEmpty() || !pkg.toString().equals(yc)) return;
         String label = labelOf(e);
         if (teaching) {
-            if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) record(s, e, label);
+            if (t == AccessibilityEvent.TYPE_VIEW_CLICKED) learn(s, e.getSource(), label);
             return;
         }
         VgBrain b = brain;
@@ -345,6 +383,15 @@ final class VgBot {
     }
 
     static void onKey(KeyEvent e) {
+        int k = e.getKeyCode();
+        if (teaching && svc != null && e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0
+                && (k == KeyEvent.KEYCODE_DPAD_CENTER || k == KeyEvent.KEYCODE_ENTER || k == KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+            // OK do controle: aprende o item que está com o foco (nem todo app de TV avisa o clique)
+            AccessibilityNodeInfo root = svc.getRootInActiveWindow();
+            if (root != null && VgMode.youCinePkg(svc).contentEquals(String.valueOf(root.getPackageName()))) {
+                learn(svc, root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT), "");
+            }
+        }
         VgBrain b = brain;
         if (b != null && e.getAction() == KeyEvent.ACTION_DOWN) b.onUserKey(SystemClock.uptimeMillis());
     }
@@ -364,29 +411,46 @@ final class VgBot {
         }
     }
 
-    private static void record(AccessibilityService s, AccessibilityEvent e, String label) {
-        if (SystemClock.uptimeMillis() > teachUntil) { teaching = false; return; }
-        if (taught.size() >= 3) return;
-        AccessibilityNodeInfo src = e.getSource();
-        String id = "", desc = "";
-        float rx = 0, ry = 0;
-        if (src != null) {
-            try {
-                String vid = src.getViewIdResourceName();
-                id = vid == null ? "" : vid;
-                CharSequence d = src.getContentDescription();
-                desc = d == null ? "" : d.toString();
-                Rect r = new Rect();
-                src.getBoundsInScreen(r);
-                DisplayMetrics dm = s.getResources().getDisplayMetrics();
-                rx = r.centerX() / (float) Math.max(1, dm.widthPixels);
-                ry = r.centerY() / (float) Math.max(1, dm.heightPixels);
-            } catch (Throwable ignored) {
-            } finally {
-                src.recycle();
-            }
+    /** Aprende com UM clique/OK da pessoa no cartão (abas do menu, busca e avisos não contam). */
+    private static void learn(AccessibilityService s, AccessibilityNodeInfo src, String label) {
+        if (src == null || !teaching) return;
+        try {
+            String vid = src.getViewIdResourceName();
+            CharSequence d = src.getContentDescription(), tx = src.getText();
+            String text = tx != null && tx.length() > 0 ? tx.toString() : label.isEmpty() ? childText(src, 0) : label;
+            String desc = d == null ? "" : d.toString();
+            String n = VgBrain.norm(text.isEmpty() ? desc : text);
+            if (VgBrain.isOtherTab(n) || VgBrain.isControl(n)) return;
+            Rect r = new Rect();
+            src.getBoundsInScreen(r);
+            DisplayMetrics dm = s.getResources().getDisplayMetrics();
+            float rx = r.centerX() / (float) Math.max(1, dm.widthPixels), ry = r.centerY() / (float) Math.max(1, dm.heightPixels);
+            if (rx <= 0 || ry <= 0 || r.width() > dm.widthPixels * 0.95f) return;
+            List<VgBrain.Step> one = new ArrayList<>();
+            one.add(new VgBrain.Step(text, vid == null ? "" : vid, desc, rx, ry));
+            teaching = false;
+            VgMode.saveSteps(s, one);
+            log("► aprendi o cartão: " + (n.isEmpty() ? "imagem sem nome" : n) + " em " + Math.round(rx * 100) + "%," + Math.round(ry * 100) + "% " + shortId(vid));
+            h.post(() -> android.widget.Toast.makeText(s, "Aprendi! Agora entro sempre aqui sozinho.", android.widget.Toast.LENGTH_LONG).show());
+        } catch (Throwable t) {
+            LeveApp.log("VgBot.learn", t);
         }
-        if (label.isEmpty() && desc.isEmpty() && id.isEmpty() && rx <= 0) return;
-        taught.add(new VgBrain.Step(label, id, desc, rx, ry));
+    }
+
+    private static String childText(AccessibilityNodeInfo n, int depth) {
+        if (depth > 3) return "";
+        for (int i = 0; i < n.getChildCount(); i++) {
+            AccessibilityNodeInfo c = n.getChild(i);
+            if (c == null) continue;
+            if (c.getText() != null && c.getText().length() > 0) return c.getText().toString();
+            if (c.getContentDescription() != null && c.getContentDescription().length() > 0) return c.getContentDescription().toString();
+            String t = childText(c, depth + 1);
+            if (!t.isEmpty()) return t;
+        }
+        return "";
+    }
+
+    private static String shortId(String id) {
+        return id == null ? "" : id.substring(id.lastIndexOf('/') + 1);
     }
 }

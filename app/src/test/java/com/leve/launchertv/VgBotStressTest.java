@@ -633,7 +633,7 @@ public class VgBotStressTest {
             if (since >= 0) stuck++;
             if (any) shown++;
         }
-        check(16, "cortina: aparece, nunca prende, nunca cobre o canal", stuck == 0 && overVideo == 0 && shown == 300 && worst <= 78000,
+        check(16, "faixa: aparece, nunca prende, nunca cobre o canal", stuck == 0 && overVideo == 0 && shown == 300 && worst <= 66000,
                 "presas=" + stuck + " por cima do canal=" + overVideo + " apareceu=" + shown + "/300 mais longa=" + worst / 1000 + "s");
     }
 

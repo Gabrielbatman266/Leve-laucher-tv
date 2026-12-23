@@ -131,7 +131,7 @@ final class VgBrain {
     static final String[] OTHER_TABS = {
             "inicio", "home", "principal", "filmes", "filme", "series", "serie", "animes", "anime", "novelas", "novela",
             "infantil", "kids", "desenhos", "documentarios", "doramas", "minha lista", "favoritos", "historico",
-            "recomendacoes", "recomendados", "vod", "shorts", "previsao", "buscar", "busca", "pesquisar", "procurar", "search", "configuracoes", "ajustes", "perfil", "conta", "eu",
+            "recomendacoes", "recomendados", "vod", "shorts", "previsao", "explorar", "buscar", "busca", "pesquisar", "procurar", "search", "configuracoes", "ajustes", "perfil", "conta", "eu",
             "movies", "tv shows", "shows", "peliculas", "mi lista", "lancamentos", "categorias", "esportes", "vip"};
 
     /** Botão "tentar de novo" em tela de erro. */
@@ -333,7 +333,8 @@ final class VgBrain {
         int hidden = -1;
         for (int i = 0; i < s.nodes.size(); i++) {
             Node n = s.nodes.get(i);
-            if (!isYmmN(n.nlabel()) || !n.nlabel().contains("youcine")) continue;
+            String yl = n.nlabel();
+            if (!isYmmN(yl) || !(yl.contains("youcine") || (yl.equals("melhores momentos") && looksReal(s)))) continue;
             int target = i;
             if (!(n.clickable || n.focusable)) {
                 // o nome é só um texto embaixo da imagem: quem recebe o clique é a imagem logo acima
@@ -360,6 +361,7 @@ final class VgBrain {
     }
 
     private Action clickCard(Screen s, int ymm, long now) {
+        if (now < cardPausedUntil) return none("cliquei no Melhores Momentos e ele não abriu");
         pendingYmm = true;
         // TV Box lenta: já clicou, dá tempo de abrir antes de clicar de novo
         if (cardClickAt >= 0 && now - cardClickAt < SLOW_CARD) return none("abrindo o Melhores Momentos: esperando");
@@ -370,12 +372,18 @@ final class VgBrain {
             if (ok >= 0) return dismiss(s, ok, "aviso na frente do cartão: ok", now);
         }
         cardClickAt = now;
+        if (++cardTries > 6) {
+            cardTries = 0;
+            cardPausedUntil = now + 120000;
+        }
         return act(s, CLICK, ymm, "entrar em YouCine Melhores Momentos", now);
     }
 
     private int scrolls, scrollsBack;
     private long lastScroll = -60000, liveSince = -1, searchPausedUntil;
     private boolean pendingLive;
+    private int searchRounds, cardTries;
+    private long cardPausedUntil;
     private long adSince = -1, playErrSince = -1;
 
     private void resetSearch() {
@@ -383,6 +391,9 @@ final class VgBrain {
         scrollsBack = 0;
         liveSince = -1;
         searchPausedUntil = 0;
+        searchRounds = 0;
+        cardTries = 0;
+        cardPausedUntil = 0;
         homeTabAt = -60000;
     }
 
@@ -404,6 +415,8 @@ final class VgBrain {
             }
         }
         if (home < 0 && scrolls == 0) return null;
+        // procurou e não achou: para de mexer e deixa a pessoa usar (se o cartão aparecer, entra)
+        if (searchRounds >= 1) return channelTab(s, tabBar(s)) >= 0 ? null : none("não achei o Melhores Momentos nesta tela");
         if (home >= 0 && !atHome && now - homeTabAt > 60000 && scrolls == 0) {
             homeTabAt = now;
             return act(s, CLICK, home, "ir para o início do YouCine", now);
@@ -412,7 +425,7 @@ final class VgBrain {
         if (now - homeTabAt < 5000) return none("início do YouCine carregando");
         if (scrollsBack > 0) {
             scrollsBack--;
-            if (scrollsBack == 0) { scrolls = 0; searchPausedUntil = now + 60000; homeTabAt = -60000; }
+            if (scrollsBack == 0) { searchRounds++; scrolls = 0; searchPausedUntil = now + 15000; homeTabAt = -60000; }
             return act(SCROLL_BACK, -1, "voltar para o alto da tela", now);
         }
         for (int i = 0; i < s.nodes.size(); i++) {
@@ -434,6 +447,12 @@ final class VgBrain {
         }
         scrollsBack = scrolls;
         return none("não achei descendo: volta para o alto");
+    }
+
+    /** Botões que nunca são o cartão dos canais (ao aprender). */
+    static boolean isControl(String n) {
+        return isOneOf(n, DISMISS_WORDS) || isOneOf(n, ACK_WORDS) || isOneOf(n, RETRY_WORDS) || isOneOf(n, UPDATE_WORDS)
+                || isOneOf(n, HOME_TABS) || n.contains("vip") || containsAny(n, DANGER);
     }
 
     static boolean isOtherTab(String label) {
@@ -653,7 +672,7 @@ final class VgBrain {
             believeInChannels = true;
             insideChannels = false;
             channelsSig = 0;
-            if (isYmmN(norm(label))) pendingYmm = true;
+            if (isYmmN(norm(label)) || isTaughtTarget(label)) pendingYmm = true;
         } else if (isOtherTab(label)) {
             believeInChannels = false;
             insideChannels = false;
@@ -867,7 +886,10 @@ final class VgBrain {
             }
         } else playErrSince = -1;
 
-        if (isPlayer(s) || (s.audio && tabBar(s).isEmpty())) {
+        // tela inicial com trailer/vídeo no fundo: ainda não é o canal
+        boolean homeTrailer = !ymmInside && !pendingYmm && !cn.contains("play") && !cn.contains("live") && looksReal(s)
+                && (findYmm(s) >= 0 || !tabBar(s).isEmpty());
+        if (!homeTrailer) if (isPlayer(s) || (s.audio && tabBar(s).isEmpty())) {
             pendingLive = false;
             loadingSince = -1;
             backsWithoutMenu = 0;
@@ -920,6 +942,26 @@ final class VgBrain {
             if (ymmInside) believeInChannels = false;   // saiu do Melhores Momentos: voltou pro menu
             ymmInside = false;
             pendingYmm = false;
+            // cartão ensinado pela pessoa (na TV ele é só imagem, sem nome): vai pro início e clica nele
+            int tc = taughtNode(s);
+            if (tc >= 0 && !bar.contains(tc) && stepIndex >= taught.size() && findYmm(s) < 0) {
+                believeInChannels = false;
+                verifyAt = -1;
+                if (idle < USER_GRACE) return none("pessoa mexendo: esperando");
+                if (cardClickAt < 0 || now - cardClickAt >= SLOW_CARD) {
+                    if (now - homeTabAt > 30000) {
+                        homeTabAt = now;
+                        for (int i : bar) {
+                            Node n = s.nodes.get(i);
+                            if (!isOneOf(n.nlabel(), HOME_TABS)) continue;
+                            if (n.selected || n.checked) break;
+                            return act(s, CLICK, i, "ir para o início do YouCine", now);
+                        }
+                    }
+                    if (now - homeTabAt < 5000) return none("início do YouCine carregando");
+                }
+                return clickCard(s, tc, now);
+            }
             String selected = sel(s, bar);
             int taughtSel = taughtSelected(s);
             if (taughtSel >= 0) selected = s.nodes.get(taughtSel).label();
@@ -980,10 +1022,11 @@ final class VgBrain {
             if (tab < 0) tab = channelTab(s, bar);
             // "YouCine Melhores Momentos" é um cartão em Recomendações → Livestream: é a entrada dos canais
             boolean tabIsYmm = tab >= 0 && isYmmN(s.nodes.get(tab).nlabel());
-            if (!tabIsYmm && taught.isEmpty()) {
+            boolean taughtHere = taughtNode(s) >= 0;
+            if (!tabIsYmm) {
                 int ymm = findYmm(s);
                 if (ymm >= 0 && !bar.contains(ymm)) return clickCard(s, ymm, now);
-                if (tab < 0 || looksReal(s)) {
+                if (!taughtHere && (tab < 0 || looksReal(s))) {
                     Action a = searchCard(s, now);
                     if (a != null) return a;
                 }
@@ -1198,31 +1241,28 @@ final class VgBrain {
         return -1;
     }
 
-    private static int match(Screen s, Step st) {
+    static int match(Screen s, Step st) {
         String t = norm(st.text.isEmpty() ? st.desc : st.text), d = norm(st.desc.isEmpty() ? st.text : st.desc);
-        int byText = -1;
-        if (t.isEmpty() && d.isEmpty()) {
-            // botão só de imagem: vale o lugar dele na tela (com o mesmo id, se tiver)
-            double best = 0.05;
-            for (int i = 0; i < s.nodes.size(); i++) {
-                Node n = s.nodes.get(i);
-                if (!n.visible || !(n.clickable || n.focusable) || s.width <= 0 || s.height <= 0) continue;
-                if (!st.id.isEmpty() && !st.id.equals(n.id)) continue;
-                double dist = Math.hypot(n.cx() / (double) s.width - st.rx, n.cy() / (double) s.height - st.ry);
-                if (dist < best) { best = dist; byText = i; }
-            }
-            return byText;
-        }
+        boolean named = !t.isEmpty() || !d.isEmpty();
+        int byText = -1, byPlace = -1;
+        double textDist = 9, placeDist = 0.05;
         for (int i = 0; i < s.nodes.size(); i++) {
             Node n = s.nodes.get(i);
             if (!n.visible) continue;
-            String nt = norm(n.text), nd = norm(n.desc);
-            boolean idOk = !st.id.isEmpty() && st.id.equals(n.id);
-            boolean textOk = !t.isEmpty() && (t.equals(nt) || t.equals(nd));
-            boolean descOk = !d.isEmpty() && (d.equals(nd) || d.equals(nt));
-            if (idOk && (textOk || descOk || (t.isEmpty() && d.isEmpty()))) return i;
-            if ((textOk || descOk) && byText < 0) byText = i;
+            double dist = s.width <= 0 || s.height <= 0 ? 1
+                    : Math.hypot(n.cx() / (double) s.width - st.rx, n.cy() / (double) s.height - st.ry);
+            if (named) {
+                String nt = norm(n.text), nd = norm(n.desc);
+                if ((!t.isEmpty() && (t.equals(nt) || t.equals(nd))) || (!d.isEmpty() && (d.equals(nd) || d.equals(nt)))) {
+                    // nome repetido na tela: vale o mais perto de onde a pessoa clicou
+                    double k = !st.id.isEmpty() && st.id.equals(n.id) ? dist - 0.02 : dist;
+                    if (byText < 0 || k < textDist) { textDist = k; byText = i; }
+                }
+            }
+            // só imagem (ou o nome mudou de um dia para o outro): vale o lugar, com o mesmo id
+            if (st.rx > 0 && (n.clickable || n.focusable) && dist < placeDist
+                    && (st.id.isEmpty() ? !named : st.id.equals(n.id))) { placeDist = dist; byPlace = i; }
         }
-        return byText;
+        return byText >= 0 ? byText : byPlace;
     }
 }

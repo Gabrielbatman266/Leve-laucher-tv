@@ -263,7 +263,6 @@ public class LeveMouseService extends AccessibilityService {
 
     @Override
     protected boolean onKeyEvent(KeyEvent e) {
-        if (VgCurtain.holds(e)) return true;   // cortina do VG: ninguém clica errado enquanto o canal abre
         try {
             VgBot.onKey(e);
         } catch (Throwable ignored) {

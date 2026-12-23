@@ -52,22 +52,27 @@ final class VgMode {
         }
     }
 
-    private static boolean autoCalm;
+    private static long autoCalmUntil;
 
     /** Modo calmo: ligado pela pessoa, ou sozinho quando o YouCine fica fechando. */
     static boolean calm(Context c) {
-        return autoCalm || p(c).getBoolean("calm", false);
+        return android.os.SystemClock.elapsedRealtime() < autoCalmUntil || p(c).getBoolean("calm", false);
     }
 
     static void setCalm(Context c, boolean on) {
-        autoCalm = false;
+        autoCalmUntil = 0;
         p(c).edit().putBoolean("calm", on).apply();
         VgBot.reset();
     }
 
     static void autoCalm() {
-        if (autoCalm) return;
-        autoCalm = true;   // vale até reiniciar a TV Box
+        autoCalmUntil = android.os.SystemClock.elapsedRealtime() + 10 * 60000L;
+        VgBot.reset();
+    }
+
+    static void clearAutoCalm() {
+        if (autoCalmUntil == 0) return;
+        autoCalmUntil = 0;
         VgBot.reset();
     }
 
@@ -218,7 +223,7 @@ final class VgMode {
             }
         } catch (Exception ignored) {
         }
-        autoCalm = false;   // ensinou o caminho: o ajudante volta a clicar
+        autoCalmUntil = 0;   // ensinou o caminho: o ajudante volta a clicar
         p(c).edit().putString(KEY_STEPS, a.toString()).putBoolean("calm", false).apply();
         VgBot.reset();
     }
